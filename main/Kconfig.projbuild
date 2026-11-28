@@ -1,0 +1,19 @@
+menu "NexaPanel"
+
+config NEXAPANEL_DISPLAY_SELF_TEST
+    bool "Mostrar cores RAW e LVGL ao iniciar"
+    default y
+    help
+        Mostra cinco barras de cores sem LVGL por cinco segundos, depois cores,
+        texto e contador LVGL por cinco segundos. Em seguida abre a interface.
+        Permite avaliar SPI/controlador e renderizacao em etapas separadas.
+
+config NEXAPANEL_TOUCH_DIAGNOSTICS
+    bool "Mostrar verificacao manual do touchscreen"
+    default n
+    help
+        Substitui as paginas demonstrativas por cinco alvos e coordenadas.
+        Nao recalibra, nao altera a NVS e nao acessa o servidor.
+        Desabilite para voltar as paginas demonstrativas.
+
+endmenu
