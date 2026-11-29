@@ -11,5 +11,5 @@ typedef struct {
 
 typedef esp_err_t (*panel_setup_submit_cb_t)(const panel_setup_submission_t *submission);
 
-esp_err_t panel_provisioning_start(panel_setup_submit_cb_t callback);
+esp_err_t panel_provisioning_start(panel_setup_submit_cb_t callback, bool pairing_recovery);
 void panel_provisioning_stop(void);

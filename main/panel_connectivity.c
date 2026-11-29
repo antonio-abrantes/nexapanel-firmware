@@ -265,7 +265,7 @@ static void open_setup(void) {
     memset(&wifi, 0, sizeof(wifi));
     if (err == ESP_OK) {
         stage = "portal HTTP";
-        err = panel_provisioning_start(submit_setup);
+        err = panel_provisioning_start(submit_setup, identity.blocked != PANEL_AUTH_ACTIVE);
     }
     if (err != ESP_OK) {
         network_failure(stage, err);
@@ -312,6 +312,7 @@ static void apply_submission(void) {
     if (err == ESP_OK && (submission->reset_pairing || strcmp(identity.server_url, network.server_url) != 0)) {
         panel_settings_default_identity(&identity, network.server_url);
         err = panel_settings_save_identity(&identity);
+        if (err == ESP_OK && submission->reset_pairing) ESP_LOGI(TAG, "Novo pareamento solicitado pelo setup");
     }
     if (err != ESP_OK) {
         storage_blocked = true;

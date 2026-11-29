@@ -11,13 +11,14 @@
 static httpd_handle_t server;
 static char setup_token[33];
 static panel_setup_submit_cb_t submit_callback;
+static bool pairing_recovery_required;
 
 static const char page_start[] =
     "<!doctype html><html lang=pt-BR><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
     "<meta name=setup-token content='";
 
-static const char page_end[] =
+static const char page_fields[] =
     "'><title>Configurar NexaPanel</title><style>"
     "body{background:#101923;color:#eaf1fb;font:16px system-ui;margin:24px auto;padding:0 20px;max-width:480px}"
     "label,input,button{display:block;box-sizing:border-box;width:100%;margin:8px 0}"
@@ -38,7 +39,15 @@ static const char page_end[] =
 #ifdef CONFIG_NEXAPANEL_ALLOW_INSECURE_DEVELOPMENT
     "<label><input name=allowInsecure type=checkbox> Servidor HTTP local de desenvolvimento</label>"
 #endif
-    "<label><input name=resetPairing type=checkbox> Solicitar novo pareamento</label>"
+    ;
+
+static const char pairing_option[] =
+    "<label><input name=resetPairing type=checkbox> Solicitar novo pareamento</label>";
+
+static const char pairing_recovery_notice[] =
+    "<p>Ao salvar, o painel vai solicitar um novo pareamento. Aprove o código no servidor.</p>";
+
+static const char page_end[] =
     "<button>Salvar e conectar</button></form><p id=result role=status></p>"
     "<button id=forget type=button>Esquecer somente a rede</button>"
     "<script>const form=document.querySelector('#setup'),result=document.querySelector('#result');"
@@ -79,6 +88,9 @@ static esp_err_t page_get(httpd_req_t *request) {
     httpd_resp_set_hdr(request, "Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
     esp_err_t err = httpd_resp_send_chunk(request, page_start, strlen(page_start));
     if (err == ESP_OK) err = httpd_resp_send_chunk(request, setup_token, strlen(setup_token));
+    if (err == ESP_OK) err = httpd_resp_send_chunk(request, page_fields, strlen(page_fields));
+    const char *pairing_controls = pairing_recovery_required ? pairing_recovery_notice : pairing_option;
+    if (err == ESP_OK) err = httpd_resp_send_chunk(request, pairing_controls, strlen(pairing_controls));
     if (err == ESP_OK) err = httpd_resp_send_chunk(request, page_end, strlen(page_end));
     if (err == ESP_OK) err = httpd_resp_send_chunk(request, NULL, 0);
     return err;
@@ -161,7 +173,8 @@ static esp_err_t setup_post(httpd_req_t *request) {
         submission.preferences.brightness = brightness;
         submission.preferences.autorotate = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "autorotate"));
         submission.network.allow_insecure = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "allowInsecure"));
-        submission.reset_pairing = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "resetPairing"));
+        submission.reset_pairing = pairing_recovery_required ||
+            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "resetPairing"));
         valid = panel_settings_validate_network(&submission.network) == ESP_OK;
     }
     cJSON_Delete(root);
@@ -174,9 +187,10 @@ static esp_err_t setup_post(httpd_req_t *request) {
     return json_response(request, "202 Accepted", "{\"message\":\"Solicitação recebida. Confira a confirmação na tela do painel.\"}");
 }
 
-esp_err_t panel_provisioning_start(panel_setup_submit_cb_t callback) {
+esp_err_t panel_provisioning_start(panel_setup_submit_cb_t callback, bool pairing_recovery) {
     if (server || !callback) return ESP_ERR_INVALID_STATE;
     submit_callback = callback;
+    pairing_recovery_required = pairing_recovery;
     panel_client_random_hex(setup_token, 16);
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 6144;
