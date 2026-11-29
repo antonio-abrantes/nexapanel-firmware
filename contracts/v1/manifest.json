@@ -11,8 +11,9 @@
     ".gitattributes": "a79691a93b46e49ce460c26ef22afcc03d6eca1e63bf2edbc20e96159510f6c9"
   },
   "serverFiles": {
-    "openapi.json": "1dfbc0a902a277c2131aa7b8884257487fc129af117cfec7d012e424d5aa5e59",
+    "openapi.json": "73ea29c154bf4b0271623ae38deaee2835c6cec40786e7cb9591cf4ae314e445",
     "examples.json": "f388df84f6fe4831c1ef954830592b2ae0b11d0a474260fea7f7838242b6a9de",
-    "constraints.mjs": "bb8bada929ff1b2624057c24ca1aab132bb77a1c009ee4dcfb045f57eefb2ab3"
+    "constraints.mjs": "b0dd7b85bc605d682adc51d0e9f3221829e3610831bbd2c8b160eca1c69cf6e7",
+    "layout.mjs": "b82d4d1ea8207e42148347ee38092452ed996e89341ee0cc1495f7b4bc2f3fd1"
   }
 }
