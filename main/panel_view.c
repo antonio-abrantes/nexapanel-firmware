@@ -42,7 +42,7 @@ typedef struct {
 } page_view_t;
 
 static page_view_t views[2];
-static page_view_t *visible;
+static page_view_t *visible, *prepared;
 
 static int at_least_one(int value) { return value > 0 ? value : 1; }
 
@@ -476,13 +476,21 @@ static bool render_widget(page_view_t *page, widget_view_t *item) {
 }
 
 void panel_view_clear(void) {
+    panel_view_discard();
     if (!visible) return;
     lv_obj_delete(visible->layer);
     visible = NULL;
 }
 
-bool panel_view_show(lv_obj_t *screen, const panel_snapshot_t *snapshot, uint8_t index,
-                     bool built_in, panel_widget_click_t click) {
+void panel_view_discard(void) {
+    if (!prepared) return;
+    lv_obj_delete(prepared->layer);
+    prepared = NULL;
+}
+
+bool panel_view_prepare(lv_obj_t *screen, const panel_snapshot_t *snapshot, uint8_t index,
+                        bool built_in, panel_widget_click_t click) {
+    panel_view_discard();
     if (index >= snapshot->page_count) return false;
     const panel_page_t *page = &snapshot->pages[index];
     const bool clock_page = built_in && !strcmp(panel_snapshot_text(snapshot, page->id), "clock");
@@ -512,10 +520,23 @@ bool panel_view_show(lv_obj_t *screen, const panel_snapshot_t *snapshot, uint8_t
         }
         ++candidate->count;
     }
+    prepared = candidate;
+    return true;
+}
+
+void panel_view_activate(void) {
+    if (!prepared) return;
     if (visible) lv_obj_delete(visible->layer);
-    visible = candidate;
+    visible = prepared;
+    prepared = NULL;
     lv_obj_move_background(visible->layer);
     lv_obj_remove_flag(visible->layer, LV_OBJ_FLAG_HIDDEN);
+}
+
+bool panel_view_show(lv_obj_t *screen, const panel_snapshot_t *snapshot, uint8_t index,
+                     bool built_in, panel_widget_click_t click) {
+    if (!panel_view_prepare(screen, snapshot, index, built_in, click)) return false;
+    panel_view_activate();
     return true;
 }
 

@@ -18,7 +18,6 @@
 #include "esp_transport_ssl.h"
 #include "esp_transport_tcp.h"
 #include "esp_transport_ws.h"
-#include "mbedtls/sha256.h"
 #include "panel_metrics.h"
 
 #define MAX_MESSAGE_BYTES 4096
@@ -388,6 +387,7 @@ static bool send_hello(void) {
     cJSON_AddBoolToObject(capabilities, "display", true);
     cJSON_AddBoolToObject(capabilities, "touch", true);
     cJSON_AddBoolToObject(capabilities, "snapshots", true);
+    cJSON_AddBoolToObject(capabilities, "layoutModes", true);
     cJSON_AddBoolToObject(capabilities, "progressArc", true);
     cJSON_AddBoolToObject(capabilities, "logicalCpu", true);
     cJSON *schema_versions = cJSON_AddArrayToObject(capabilities, "schemaVersions");
@@ -451,7 +451,10 @@ bool panel_client_take_action_result(panel_action_result_t *result) {
     return true;
 }
 
-panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_t *reference, const char **error) {
+panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_t *reference,
+                                                 char **downloaded_body, size_t *downloaded_size, const char **error) {
+    *downloaded_body = NULL;
+    *downloaded_size = 0;
     *error = "unavailable";
     if (!welcomed || !identity->panel_id[0] || !identity->token[0]) return NULL;
     char url[PANEL_SERVER_URL_SIZE + PANEL_ID_SIZE + 32];
@@ -499,17 +502,16 @@ panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_
         (!chunked && content_length != (int64_t)size)) goto done;
     esp_http_client_cleanup(client);
     client = NULL;
-    unsigned char digest[32];
-    if (mbedtls_sha256((const unsigned char *)body, size, digest, 0) != 0) goto done;
-    static const char hex[] = "0123456789abcdef";
-    for (unsigned i = 0; i < sizeof(digest); ++i) {
-        if (tolower((unsigned char)reference->hash[i * 2]) != hex[digest[i] >> 4] ||
-            tolower((unsigned char)reference->hash[i * 2 + 1]) != hex[digest[i] & 15]) {
-            *error = "hash_mismatch";
-            goto done;
-        }
+    if (!panel_snapshot_verify_hash(body, size, reference->hash)) {
+        *error = "hash_mismatch";
+        goto done;
     }
     snapshot = panel_snapshot_parse(body, size, reference, error);
+    if (snapshot) {
+        *downloaded_body = body;
+        *downloaded_size = size;
+        body = NULL;
+    }
 done:
     if (client) esp_http_client_cleanup(client);
     free(body);

@@ -17,8 +17,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "panel_provisioning.h"
+#include "panel_snapshot_cache.h"
 #include "sdkconfig.h"
 
 #define WIFI_READY BIT0
@@ -41,6 +43,9 @@ static panel_connectivity_status_t public_status;
 static panel_snapshot_reference_t pending_snapshot;
 static bool snapshot_pending;
 static panel_snapshot_t *staged_snapshot;
+static panel_snapshot_slot_t staged_slot;
+static bool snapshot_busy;
+static SemaphoreHandle_t snapshot_guard;
 static uint32_t snapshot_generation = 1;
 static panel_snapshot_reference_t applied_snapshot, report_reference;
 static const char *report_error;
@@ -87,13 +92,17 @@ void panel_connectivity_get_status(panel_connectivity_status_t *status) {
 }
 
 static void invalidate_snapshots(void) {
+    xSemaphoreTake(snapshot_guard, portMAX_DELAY);
     portENTER_CRITICAL(&status_lock);
     ++snapshot_generation;
     panel_snapshot_t *discarded = staged_snapshot;
     staged_snapshot = NULL;
+    snapshot_busy = false;
     snapshot_pending = report_pending = action_request_pending = action_result_pending = false;
     applied_snapshot = (panel_snapshot_reference_t){0};
     portEXIT_CRITICAL(&status_lock);
+    panel_snapshot_cache_select(NULL);
+    xSemaphoreGive(snapshot_guard);
     panel_snapshot_free(discarded);
 }
 
@@ -134,9 +143,22 @@ panel_snapshot_t *panel_connectivity_take_snapshot(uint32_t *generation) {
     return snapshot;
 }
 
+esp_err_t panel_connectivity_snapshot_commit(const panel_snapshot_t *snapshot) {
+    xSemaphoreTake(snapshot_guard, portMAX_DELAY);
+    portENTER_CRITICAL(&status_lock);
+    bool can_commit = snapshot_busy && snapshot->generation == snapshot_generation;
+    panel_snapshot_slot_t slot = staged_slot;
+    portEXIT_CRITICAL(&status_lock);
+    esp_err_t err = can_commit ? panel_snapshot_cache_commit(&slot) : ESP_ERR_INVALID_STATE;
+    xSemaphoreGive(snapshot_guard);
+    if (err != ESP_OK) ESP_LOGW(TAG, "Falha no commit do snapshot: %s", esp_err_to_name(err));
+    return err;
+}
+
 void panel_connectivity_snapshot_result(const panel_snapshot_t *snapshot, const char *error) {
     portENTER_CRITICAL(&status_lock);
     if (snapshot->generation == snapshot_generation) {
+        snapshot_busy = false;
         if (!error) applied_snapshot = snapshot->reference;
         report_reference = snapshot->reference;
         report_error = error;
@@ -171,7 +193,7 @@ static void service_panel(void) {
     panel_action_request_t action;
     const char *error;
     portENTER_CRITICAL(&status_lock);
-    bool download = snapshot_pending;
+    bool download = snapshot_pending && !snapshot_busy;
     bool notify = report_pending;
     bool send_action = action_request_pending;
     announced = pending_snapshot;
@@ -179,7 +201,8 @@ static void service_panel(void) {
     report = report_reference;
     action = pending_action_request;
     error = report_error;
-    snapshot_pending = report_pending = action_request_pending = false;
+    if (download) snapshot_pending = false;
+    report_pending = action_request_pending = false;
     portEXIT_CRITICAL(&status_lock);
     if (notify && !panel_client_snapshot_report(&report, error)) {
         portENTER_CRITICAL(&status_lock);
@@ -203,18 +226,32 @@ static void service_panel(void) {
         panel_client_snapshot_report(&announced, NULL);
         return;
     }
-    panel_snapshot_t *candidate = panel_client_snapshot_download(&announced, &error);
+    uint8_t owner[PANEL_CACHE_OWNER_BYTES];
+    if (strcmp(identity.server_url, network.server_url) || !panel_snapshot_cache_owner(&identity, owner)) return;
+    size_t size;
+    char *body;
+    panel_snapshot_t *candidate = panel_client_snapshot_download(&announced, &body, &size, &error);
     if (!candidate) {
         ESP_LOGW(TAG, "Snapshot recusado (revisão %lu): %s", (unsigned long)announced.revision, error);
         panel_client_snapshot_report(&announced, error);
         return;
     }
+    panel_snapshot_slot_t slot;
+    esp_err_t err = panel_snapshot_cache_stage(owner, &candidate->reference, body, size, &slot);
+    free(body);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Falha ao preparar cache da revisão %lu: %s", (unsigned long)announced.revision,
+            esp_err_to_name(err));
+        panel_snapshot_free(candidate);
+        panel_client_snapshot_report(&announced, "unavailable");
+        return;
+    }
     portENTER_CRITICAL(&status_lock);
-    panel_snapshot_t *discarded = staged_snapshot;
     candidate->generation = snapshot_generation;
     staged_snapshot = candidate;
+    staged_slot = slot;
+    snapshot_busy = true;
     portEXIT_CRITICAL(&status_lock);
-    panel_snapshot_free(discarded);
 }
 
 static esp_err_t queue_command(command_kind_t kind, bool mode) {
@@ -534,11 +571,36 @@ static void connectivity_task(void *argument) {
     }
 }
 
-esp_err_t panel_connectivity_start(void) {
+static void restore_cached_snapshot(panel_snapshot_restore_t restore) {
+    uint8_t owner[PANEL_CACHE_OWNER_BYTES];
+    if (!restore || (configured && strcmp(identity.server_url, network.server_url)) ||
+        !panel_snapshot_cache_owner(&identity, owner)) return;
+    uint32_t before = 0;
+    panel_snapshot_slot_t slot;
+    panel_snapshot_t *snapshot;
+    while ((snapshot = panel_snapshot_cache_load(owner, before, &slot))) {
+        snapshot->generation = snapshot_generation;
+        if (restore(snapshot)) {
+            panel_snapshot_cache_select(&slot);
+            applied_snapshot = snapshot->reference;
+            ESP_LOGI(TAG, "Cache recuperado: slot=%u geração=%lu revisão=%lu", slot.slot,
+                (unsigned long)slot.generation, (unsigned long)snapshot->reference.revision);
+            return;
+        }
+        panel_snapshot_free(snapshot);
+        before = slot.generation;
+        ESP_LOGW(TAG, "Slot %u ignorado: falha ao montar a página", slot.slot);
+    }
+}
+
+esp_err_t panel_connectivity_start(panel_snapshot_restore_t restore) {
     if (commands) return ESP_ERR_INVALID_STATE;
     esp_err_t loaded = panel_settings_load(&network, &preferences, &identity, &configured);
     storage_blocked = loaded != ESP_OK;
     if (storage_blocked) network_failure("carregar NVS", loaded);
+    esp_err_t cache_error = panel_snapshot_cache_init();
+    if (cache_error != ESP_OK) ESP_LOGW(TAG, "Cache de snapshots indisponível: %s", esp_err_to_name(cache_error));
+    else if (!storage_blocked) restore_cached_snapshot(restore);
     uint8_t mac[6];
     esp_err_t err = esp_read_mac(mac, ESP_MAC_WIFI_STA);
     if (err != ESP_OK) return network_failure("ler MAC", err);
@@ -546,7 +608,8 @@ esp_err_t panel_connectivity_start(void) {
     snprintf(setup_ssid, sizeof(setup_ssid), "NexaPanel-%02X%02X%02X", mac[3], mac[4], mac[5]);
     commands = xQueueCreate(4, sizeof(command_t));
     wifi_events = xEventGroupCreate();
-    if (!commands || !wifi_events) return network_failure("fila/eventos", ESP_ERR_NO_MEM);
+    snapshot_guard = xSemaphoreCreateMutex();
+    if (!commands || !wifi_events || !snapshot_guard) return network_failure("fila/eventos", ESP_ERR_NO_MEM);
     err = esp_netif_init();
     if (err != ESP_OK) return network_failure("netif", err);
     err = esp_event_loop_create_default();

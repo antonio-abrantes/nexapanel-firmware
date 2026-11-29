@@ -34,12 +34,15 @@ typedef struct {
     uint32_t setup_seconds_left;
 } panel_connectivity_status_t;
 
-esp_err_t panel_connectivity_start(void);
+typedef bool (*panel_snapshot_restore_t)(panel_snapshot_t *snapshot);
+
+esp_err_t panel_connectivity_start(panel_snapshot_restore_t restore);
 void panel_connectivity_get_status(panel_connectivity_status_t *status);
 esp_err_t panel_connectivity_open_setup(void);
 esp_err_t panel_connectivity_cancel_setup(void);
 esp_err_t panel_connectivity_set_autorotate(bool enabled);
 panel_snapshot_t *panel_connectivity_take_snapshot(uint32_t *generation);
+esp_err_t panel_connectivity_snapshot_commit(const panel_snapshot_t *snapshot);
 void panel_connectivity_snapshot_result(const panel_snapshot_t *snapshot, const char *error);
 bool panel_connectivity_send_action(const panel_action_request_t *request);
 bool panel_connectivity_take_action_result(panel_action_result_t *result);

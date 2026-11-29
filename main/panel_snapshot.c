@@ -1,9 +1,11 @@
 #include "panel_snapshot.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include "mbedtls/sha256.h"
 
 typedef struct { uint16_t start, end, next; } token_t;
 typedef struct {
@@ -490,12 +492,19 @@ static bool parse_snapshot(json_t *j, panel_snapshot_t *s, const panel_snapshot_
     const token_t *appearance = field(j, root, "appearance");
     const token_t *navigation = field(j, root, "navigation");
     uint32_t ignored;
-    if (j->cursor != j->length || !shape(j, root, "schemaVersion|catalogVersion|profileId|revision|viewport|appearance|navigation|pages"))
+    if (j->cursor != j->length || !shape(j, root, "schemaVersion|catalogVersion|profileId|revision|viewport|appearance|navigation|pages|layoutMode"))
         return false;
     if (!integer(j, field(j, root, "schemaVersion"), 1, 1, &ignored) ||
         !integer(j, field(j, root, "catalogVersion"), 1, 1, &ignored)) {
         j->error = "catalog_incompatible";
         return false;
+    }
+    const token_t *layout_mode = field(j, root, "layoutMode");
+    if (layout_mode) {
+        static const char *const layout_names[] = {"replace", "append", "factory"};
+        const int index = choice(j, layout_mode, layout_names, COUNT(layout_names));
+        if (index < 0) return false;
+        s->layout_mode = index;
     }
     const token_t *theme = field(j, appearance, "themeId");
     size_t id_length;
@@ -525,6 +534,21 @@ static bool parse_snapshot(json_t *j, panel_snapshot_t *s, const panel_snapshot_
         s->home = home_index;
     }
     return true;
+}
+
+bool panel_snapshot_digest_matches(const uint8_t digest[32], const char *hash) {
+    static const char hex_digits[] = "0123456789abcdef";
+    if (strlen(hash) != 64) return false;
+    for (size_t i = 0; i < 32; ++i) {
+        if (tolower((unsigned char)hash[i * 2]) != hex_digits[digest[i] >> 4] ||
+            tolower((unsigned char)hash[i * 2 + 1]) != hex_digits[digest[i] & 15]) return false;
+    }
+    return true;
+}
+
+bool panel_snapshot_verify_hash(const char *body, size_t size, const char *hash) {
+    uint8_t digest[32];
+    return mbedtls_sha256((const uint8_t *)body, size, digest, 0) == 0 && panel_snapshot_digest_matches(digest, hash);
 }
 
 panel_snapshot_t *panel_snapshot_parse(const char *body, size_t size,

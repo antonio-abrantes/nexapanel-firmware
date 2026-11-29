@@ -1032,6 +1032,14 @@
           },
           "minItems": 1,
           "maxItems": 16
+        },
+        "layoutMode": {
+          "enum": [
+            "replace",
+            "append",
+            "factory"
+          ],
+          "description": "Composição das telas no painel. O modo append exibe as telas embarcadas antes das páginas do snapshot. Factory usa as telas embarcadas."
         }
       },
       "required": [
@@ -1232,6 +1240,9 @@
           "minItems": 0,
           "maxItems": 5,
           "uniqueItems": true
+        },
+        "layoutModes": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

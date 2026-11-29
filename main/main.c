@@ -169,12 +169,39 @@ static void touch_cb(lv_indev_t *dev, lv_indev_data_t *data) {
     touch_prev = pressed;
 }
 
+static bool uses_local_navigation(const panel_snapshot_t *snapshot) {
+    return snapshot == local_snapshot || snapshot->layout_mode != PANEL_LAYOUT_REPLACE;
+}
+
+static int built_in_count(const panel_snapshot_t *snapshot) {
+    return local_snapshot && snapshot->layout_mode != PANEL_LAYOUT_REPLACE ? local_snapshot->page_count : 0;
+}
+
+static int layout_home(const panel_snapshot_t *snapshot) {
+    return built_in_count(snapshot) ? local_snapshot->home : snapshot->home;
+}
+
+static int layout_page_count(const panel_snapshot_t *snapshot) {
+    return built_in_count(snapshot) + (snapshot->layout_mode == PANEL_LAYOUT_FACTORY ? 0 : snapshot->page_count);
+}
+
+static panel_snapshot_t *page_source(panel_snapshot_t *snapshot, int *index) {
+    if (*index < 0 || *index >= layout_page_count(snapshot)) return NULL;
+    const int count = built_in_count(snapshot);
+    if (*index < count) return local_snapshot;
+    *index -= count;
+    return snapshot;
+}
+
 static void widget_clicked(const panel_widget_t *widget) {
     if (!current_snapshot || touch_swiping || touch_cancelled || setup_overlay) return;
-    const panel_snapshot_t *snapshot = current_snapshot;
+    int index = page_index;
+    const panel_snapshot_t *snapshot = page_source(current_snapshot, &index);
+    if (!snapshot) return;
     last_interaction_ms = now_ms();
     if (widget->target) {
-        pending_page = panel_snapshot_find_page(snapshot, panel_snapshot_text(snapshot, widget->target));
+        const int target = panel_snapshot_find_page(snapshot, panel_snapshot_text(snapshot, widget->target));
+        if (target >= 0) pending_page = target + (snapshot == local_snapshot ? 0 : built_in_count(current_snapshot));
         return;
     }
     if (!widget->action) return;
@@ -197,7 +224,7 @@ static void widget_clicked(const panel_widget_t *widget) {
 }
 
 static void show_mode(void) {
-    if (current_snapshot && current_snapshot != local_snapshot) {
+    if (current_snapshot && !uses_local_navigation(current_snapshot)) {
         const panel_nav_mode_t mode = current_snapshot->navigation;
         lv_label_set_text(mode_button_label, mode == PANEL_NAV_AUTOMATIC ? "AUTO" :
             mode == PANEL_NAV_HYBRID ? "HÍBR." : "MANUAL");
@@ -208,21 +235,34 @@ static void show_mode(void) {
     }
 }
 
-static bool show_page(panel_snapshot_t *snapshot, uint8_t index) {
-    if (!snapshot || !panel_view_show(lv_screen_active(), snapshot, index, snapshot == local_snapshot, widget_clicked))
-        return false;
+static void update_page_state(panel_snapshot_t *snapshot, uint8_t index) {
     current_snapshot = snapshot;
     page_index = index;
-    lv_label_set_text(title_label, panel_snapshot_text(snapshot, snapshot->pages[index].title));
+    int local_index = index;
+    const panel_snapshot_t *source = page_source(snapshot, &local_index);
+    lv_label_set_text(title_label, panel_snapshot_text(source, source->pages[local_index].title));
     show_mode();
     panel_view_refresh(now_ms(), network_status.clock_ready, network_status.state == PANEL_NETWORK_CONNECTED);
     last_auto_ms = now_ms();
+}
+
+static bool show_page(panel_snapshot_t *snapshot, uint8_t index) {
+    int local_index = index;
+    const panel_snapshot_t *source = snapshot ? page_source(snapshot, &local_index) : NULL;
+    if (!source || !panel_view_show(lv_screen_active(), source, local_index, source == local_snapshot, widget_clicked))
+        return false;
+    update_page_state(snapshot, index);
     return true;
+}
+
+static bool show_cached_snapshot(panel_snapshot_t *snapshot) {
+    return show_page(snapshot, layout_home(snapshot));
 }
 
 static void set_page(int delta) {
     if (!current_snapshot) return;
-    int count = current_snapshot->page_count;
+    int count = layout_page_count(current_snapshot);
+    if (count <= 1) return;
     int index = (page_index + count + delta) % count;
     if (index != page_index) show_page(current_snapshot, index);
     last_auto_ms = now_ms();
@@ -237,7 +277,7 @@ static void next_cb(lv_event_t *event) {
     last_interaction_ms = now_ms(); set_page(1);
 }
 static void mode_cb(lv_event_t *event) {
-    if (touch_swiping || touch_cancelled || current_snapshot != local_snapshot) return;
+    if (touch_swiping || touch_cancelled || !current_snapshot || !uses_local_navigation(current_snapshot)) return;
     autorotate = !autorotate;
     save_mode();
     show_mode();
@@ -246,7 +286,7 @@ static void mode_cb(lv_event_t *event) {
 
 static void home_cb(lv_event_t *event) {
     if (touch_swiping || touch_cancelled || !current_snapshot) return;
-    pending_page = current_snapshot->home;
+    pending_page = layout_home(current_snapshot);
 }
 
 static lv_obj_t *button_at(lv_obj_t *parent, const char *text, int x, int y, int w,
@@ -416,17 +456,30 @@ static void update_snapshot(void) {
     }
     if (!candidate) return;
     panel_snapshot_t *previous = current_snapshot;
-    int index = candidate->home;
-    if (previous && !strcmp(previous->reference.profile_id, candidate->reference.profile_id)) {
-        const char *id = panel_snapshot_text(previous, previous->pages[page_index].id);
-        const int retained = panel_snapshot_find_page(candidate, id);
-        if (retained >= 0) index = retained;
+    int index = layout_home(candidate);
+    if (previous && candidate->layout_mode != PANEL_LAYOUT_FACTORY) {
+        int previous_index = page_index;
+        const panel_snapshot_t *previous_source = page_source(previous, &previous_index);
+        if (previous_source == local_snapshot && built_in_count(candidate)) {
+            index = previous_index;
+        } else if (previous_source && previous_source != local_snapshot &&
+                   !strcmp(previous_source->reference.profile_id, candidate->reference.profile_id)) {
+            const char *id = panel_snapshot_text(previous_source, previous_source->pages[previous_index].id);
+            const int retained = panel_snapshot_find_page(candidate, id);
+            if (retained >= 0) index = retained + built_in_count(candidate);
+        }
     }
-    if (!show_page(candidate, index)) {
+    int local_index = index;
+    const panel_snapshot_t *source = page_source(candidate, &local_index);
+    if (!source || !panel_view_prepare(lv_screen_active(), source, local_index, source == local_snapshot, widget_clicked) ||
+        panel_connectivity_snapshot_commit(candidate) != ESP_OK) {
+        panel_view_discard();
         panel_connectivity_snapshot_result(candidate, "unavailable");
         panel_snapshot_free(candidate);
         return;
     }
+    panel_view_activate();
+    update_page_state(candidate, index);
     pending_page = -1;
     action_deadline = 0;
     last_interaction_ms = now_ms();
@@ -434,7 +487,7 @@ static void update_snapshot(void) {
     lv_refr_now(display);
     panel_connectivity_snapshot_result(candidate, NULL);
     ESP_LOGI(TAG, "Revisão %lu aplicada: %u páginas, %u widgets, heap mínimo %lu, maior bloco %u",
-        (unsigned long)candidate->reference.revision, (unsigned)candidate->page_count,
+        (unsigned long)candidate->reference.revision, (unsigned)layout_page_count(candidate),
         (unsigned)candidate->widget_count, (unsigned long)esp_get_minimum_free_heap_size(),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
@@ -484,7 +537,7 @@ static void tick_pages(void) {
         panel_view_refresh(now, time(NULL) >= 1704067200, online);
         last_view_refresh_ms = now;
     }
-    bool local = current_snapshot == local_snapshot;
+    bool local = uses_local_navigation(current_snapshot);
     panel_nav_mode_t mode = local ? (autorotate ? PANEL_NAV_HYBRID : PANEL_NAV_MANUAL) : current_snapshot->navigation;
     uint32_t interval = local ? auto_interval_ms : current_snapshot->interval_ms;
     uint32_t idle = local ? idle_resume_ms : current_snapshot->idle_ms;
@@ -669,7 +722,7 @@ void app_main(void) {
 #endif
 #ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
     init_ui();
-    network_start_error = panel_connectivity_start();
+    network_start_error = panel_connectivity_start(show_cached_snapshot);
     network_started = network_start_error == ESP_OK;
     if (!network_started) {
         ESP_LOGW(TAG, "Rede indisponivel nesta inicializacao: %s (%d)",

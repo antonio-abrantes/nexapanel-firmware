@@ -30,6 +30,7 @@ typedef enum {
 } panel_widget_kind_t;
 
 typedef enum { PANEL_NAV_MANUAL, PANEL_NAV_AUTOMATIC, PANEL_NAV_HYBRID } panel_nav_mode_t;
+typedef enum { PANEL_LAYOUT_REPLACE, PANEL_LAYOUT_APPEND, PANEL_LAYOUT_FACTORY } panel_layout_mode_t;
 typedef struct {
     uint16_t source, metric, hardware, sensor;
 } panel_binding_t;
@@ -52,6 +53,7 @@ typedef struct {
     panel_snapshot_reference_t reference;
     uint32_t generation, interval_ms, idle_ms;
     panel_nav_mode_t navigation;
+    panel_layout_mode_t layout_mode;
     uint8_t page_count, widget_count, home;
     panel_page_t pages[PANEL_SNAPSHOT_PAGES];
     panel_widget_t widgets[PANEL_SNAPSHOT_WIDGETS];
@@ -63,6 +65,8 @@ extern const char *const panel_widget_names[PANEL_WIDGET_COUNT];
 
 panel_snapshot_t *panel_snapshot_parse(const char *body, size_t size,
                                        const panel_snapshot_reference_t *reference, const char **error);
+bool panel_snapshot_verify_hash(const char *body, size_t size, const char *hash);
+bool panel_snapshot_digest_matches(const uint8_t digest[32], const char *hash);
 panel_snapshot_t *panel_snapshot_default(void);
 void panel_snapshot_free(panel_snapshot_t *snapshot);
 const char *panel_snapshot_text(const panel_snapshot_t *snapshot, uint16_t offset);
