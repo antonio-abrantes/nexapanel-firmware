@@ -1,0 +1,2939 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nexapanel:contracts:v1",
+  "title": "NexaPanel V1",
+  "description": "Contrato canônico. Validar cada mensagem pela definição aplicável em $defs.",
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "ProtocolVersion": {
+      "const": 1
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "Revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "SHA256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "Code": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 39,
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "Credential": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[!-~]+$",
+      "readOnly": true
+    },
+    "DeviceKind": {
+      "enum": [
+        "panel",
+        "agent"
+      ]
+    },
+    "IdempotencyKey": {
+      "type": "string",
+      "minLength": 32,
+      "maxLength": 32,
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "PairingSecret": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[a-f0-9]{64}$",
+      "writeOnly": true
+    },
+    "PairingCreate": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DeviceKind"
+        },
+        "deviceId": {
+          "$ref": "#/$defs/Id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "x-maxUtf8Bytes": 64
+        },
+        "requestSecret": {
+          "$ref": "#/$defs/PairingSecret"
+        },
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        }
+      },
+      "required": [
+        "kind",
+        "deviceId",
+        "name",
+        "requestSecret",
+        "protocolVersion"
+      ],
+      "additionalProperties": false
+    },
+    "PairingCreated": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "expiresInSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "expiresInSeconds"
+      ],
+      "additionalProperties": false
+    },
+    "PairingStatus": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "approved",
+            "rejected",
+            "expired",
+            "revoked"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "PairingAdminEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "kind": {
+          "$ref": "#/$defs/DeviceKind"
+        },
+        "deviceId": {
+          "$ref": "#/$defs/Id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "x-maxUtf8Bytes": 64
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "approved",
+            "rejected",
+            "expired",
+            "revoked"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "deviceId",
+        "name",
+        "code",
+        "expiresAt",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "PairingApprove": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "PanelExchange": {
+      "type": "object",
+      "properties": {
+        "panelId": {
+          "$ref": "#/$defs/Id"
+        },
+        "credential": {
+          "$ref": "#/$defs/Credential"
+        }
+      },
+      "required": [
+        "panelId",
+        "credential"
+      ],
+      "additionalProperties": false
+    },
+    "AgentExchange": {
+      "type": "object",
+      "properties": {
+        "computerId": {
+          "$ref": "#/$defs/Id"
+        },
+        "credential": {
+          "$ref": "#/$defs/Credential"
+        }
+      },
+      "required": [
+        "computerId",
+        "credential"
+      ],
+      "additionalProperties": false
+    },
+    "PairingExchange": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PanelExchange"
+        },
+        {
+          "$ref": "#/$defs/AgentExchange"
+        }
+      ]
+    },
+    "Empty": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "HttpError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "x-maxUtf8Bytes": 256
+        },
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "details": {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "reason": {
+              "$ref": "#/$defs/Code"
+            },
+            "currentRevision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "WireError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "x-maxUtf8Bytes": 96
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "ErrorCatalog": {
+      "enum": [
+        "invalid_input",
+        "unauthorized",
+        "forbidden",
+        "csrf_invalid",
+        "revoked",
+        "protocol_incompatible",
+        "schema_incompatible",
+        "catalog_incompatible",
+        "capacity_exceeded",
+        "not_found",
+        "conflict",
+        "edit_conflict",
+        "pairing_expired",
+        "pairing_rejected",
+        "pairing_not_approved",
+        "pairing_consumed",
+        "stale_revision",
+        "expired",
+        "rate_limited",
+        "unavailable",
+        "invalid_snapshot",
+        "hash_mismatch",
+        "internal_error"
+      ]
+    },
+    "ThemeRole": {
+      "enum": [
+        "background",
+        "surface",
+        "pressed",
+        "text",
+        "muted",
+        "accent",
+        "warning",
+        "success",
+        "error",
+        "disabled"
+      ]
+    },
+    "Paint": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ThemeRole"
+        },
+        {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        }
+      ]
+    },
+    "WidgetStyle": {
+      "type": "object",
+      "properties": {
+        "fg": {
+          "$ref": "#/$defs/Paint"
+        },
+        "bg": {
+          "$ref": "#/$defs/Paint"
+        },
+        "font": {
+          "enum": [
+            "small",
+            "regular",
+            "large"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Binding": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/Id"
+        },
+        "metric": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[a-zA-Z0-9_.-]+$"
+        },
+        "hardwareId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sensorId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sourceId",
+        "metric"
+      ],
+      "additionalProperties": false
+    },
+    "Rect": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 319
+        },
+        "y": {
+          "type": "integer",
+          "minimum": 24,
+          "maximum": 199
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 320
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 176
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "additionalProperties": false
+    },
+    "TextWidget": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "rect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "style": {
+          "$ref": "#/$defs/WidgetStyle"
+        },
+        "kind": {
+          "const": "text"
+        },
+        "props": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 96,
+              "x-maxUtf8Bytes": 96
+            },
+            "align": {
+              "enum": [
+                "left",
+                "center",
+                "right"
+              ]
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "rect",
+        "kind",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    "MetricWidget": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "rect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "style": {
+          "$ref": "#/$defs/WidgetStyle"
+        },
+        "kind": {
+          "const": "metric"
+        },
+        "props": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 96,
+              "x-maxUtf8Bytes": 96
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 24,
+              "x-maxUtf8Bytes": 24
+            },
+            "decimals": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            }
+          },
+          "additionalProperties": false
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        }
+      },
+      "required": [
+        "id",
+        "rect",
+        "kind",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    "ProgressWidget": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "rect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "style": {
+          "$ref": "#/$defs/WidgetStyle"
+        },
+        "kind": {
+          "const": "progress"
+        },
+        "props": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 96,
+              "x-maxUtf8Bytes": 96
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 24,
+              "x-maxUtf8Bytes": 24
+            },
+            "decimals": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "variant": {
+              "enum": [
+                "bar",
+                "arc"
+              ],
+              "default": "bar"
+            },
+            "min": {
+              "type": "number",
+              "minimum": -1000000000,
+              "maximum": 1000000000
+            },
+            "max": {
+              "type": "number",
+              "minimum": -1000000000,
+              "maximum": 1000000000
+            }
+          },
+          "additionalProperties": false
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        }
+      },
+      "required": [
+        "id",
+        "rect",
+        "kind",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    "ButtonProps": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "x-maxUtf8Bytes": 96
+        },
+        "icon": {
+          "enum": [
+            "home",
+            "light",
+            "power",
+            "play",
+            "pause",
+            "next",
+            "previous",
+            "volume",
+            "mute",
+            "settings",
+            "clock",
+            "computer",
+            "link"
+          ]
+        },
+        "targetPageId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "ButtonWidget": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "rect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "style": {
+          "$ref": "#/$defs/WidgetStyle"
+        },
+        "kind": {
+          "const": "button"
+        },
+        "props": {
+          "$ref": "#/$defs/ButtonProps"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "actionId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "id",
+        "rect",
+        "kind",
+        "props"
+      ],
+      "additionalProperties": false,
+      "not": {
+        "required": [
+          "actionId"
+        ],
+        "properties": {
+          "props": {
+            "required": [
+              "targetPageId"
+            ]
+          }
+        }
+      }
+    },
+    "StatusWidget": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "rect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "style": {
+          "$ref": "#/$defs/WidgetStyle"
+        },
+        "kind": {
+          "const": "status"
+        },
+        "props": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 96,
+              "x-maxUtf8Bytes": 96
+            }
+          },
+          "additionalProperties": false
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        }
+      },
+      "required": [
+        "id",
+        "rect",
+        "kind",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    "MediaWidget": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "rect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "style": {
+          "$ref": "#/$defs/WidgetStyle"
+        },
+        "kind": {
+          "const": "media"
+        },
+        "props": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 96,
+              "x-maxUtf8Bytes": 96
+            },
+            "controls": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CommandType"
+              },
+              "minItems": 0,
+              "maxItems": 5,
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        }
+      },
+      "required": [
+        "id",
+        "rect",
+        "kind",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    "ClockWidget": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "rect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "style": {
+          "$ref": "#/$defs/WidgetStyle"
+        },
+        "kind": {
+          "const": "clock"
+        },
+        "props": {
+          "type": "object",
+          "properties": {
+            "format": {
+              "enum": [
+                "24h",
+                "12h"
+              ],
+              "default": "24h"
+            },
+            "showDate": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "rect",
+        "kind",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    "CoreStripWidget": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "rect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "style": {
+          "$ref": "#/$defs/WidgetStyle"
+        },
+        "kind": {
+          "const": "core_strip"
+        },
+        "props": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 96,
+              "x-maxUtf8Bytes": 96
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32
+            }
+          },
+          "required": [
+            "offset",
+            "count"
+          ],
+          "additionalProperties": false
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        }
+      },
+      "required": [
+        "id",
+        "rect",
+        "kind",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    "Widget": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/TextWidget"
+        },
+        {
+          "$ref": "#/$defs/MetricWidget"
+        },
+        {
+          "$ref": "#/$defs/ProgressWidget"
+        },
+        {
+          "$ref": "#/$defs/ButtonWidget"
+        },
+        {
+          "$ref": "#/$defs/StatusWidget"
+        },
+        {
+          "$ref": "#/$defs/MediaWidget"
+        },
+        {
+          "$ref": "#/$defs/ClockWidget"
+        },
+        {
+          "$ref": "#/$defs/CoreStripWidget"
+        }
+      ]
+    },
+    "Page": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "x-maxUtf8Bytes": 96
+        },
+        "widgets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Widget"
+          },
+          "minItems": 0,
+          "maxItems": 12
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "widgets"
+      ],
+      "additionalProperties": false
+    },
+    "Viewport": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "const": 320
+        },
+        "height": {
+          "const": 240
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "additionalProperties": false
+    },
+    "Navigation": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "manual",
+            "automatic",
+            "hybrid"
+          ]
+        },
+        "pageIntervalMs": {
+          "type": "integer",
+          "minimum": 3000,
+          "maximum": 3600000
+        },
+        "idleResumeMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "homePageId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "mode",
+        "pageIntervalMs",
+        "idleResumeMs"
+      ],
+      "additionalProperties": false
+    },
+    "Appearance": {
+      "type": "object",
+      "properties": {
+        "themeId": {
+          "const": "nexa-dark",
+          "default": "nexa-dark"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProfileDraft": {
+      "type": "object",
+      "properties": {
+        "viewport": {
+          "$ref": "#/$defs/Viewport"
+        },
+        "appearance": {
+          "$ref": "#/$defs/Appearance"
+        },
+        "navigation": {
+          "$ref": "#/$defs/Navigation"
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Page"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "viewport",
+        "navigation",
+        "pages"
+      ],
+      "additionalProperties": false
+    },
+    "Snapshot": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "catalogVersion": {
+          "const": 1
+        },
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "viewport": {
+          "$ref": "#/$defs/Viewport"
+        },
+        "appearance": {
+          "$ref": "#/$defs/Appearance"
+        },
+        "navigation": {
+          "$ref": "#/$defs/Navigation"
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Page"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "catalogVersion",
+        "profileId",
+        "revision",
+        "viewport",
+        "navigation",
+        "pages"
+      ],
+      "additionalProperties": false,
+      "x-maxUtf8Bytes": 32768,
+      "x-maxDepth": 8,
+      "x-maxStructuralTokens": 2048,
+      "x-maxTotalWidgets": 64
+    },
+    "SnapshotRef": {
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/SHA256"
+        }
+      },
+      "required": [
+        "profileId",
+        "revision",
+        "snapshotHash"
+      ],
+      "additionalProperties": false
+    },
+    "SnapshotRejected": {
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/SHA256"
+        },
+        "code": {
+          "$ref": "#/$defs/Code"
+        }
+      },
+      "required": [
+        "profileId",
+        "revision",
+        "snapshotHash",
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "ActionBinding": {
+      "type": "object",
+      "properties": {
+        "actionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "actionVersion": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "actionId",
+        "actionVersion"
+      ],
+      "additionalProperties": false
+    },
+    "Limits": {
+      "type": "object",
+      "properties": {
+        "maxMessageBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 16384
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 320
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 240
+        },
+        "maxSnapshotBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768
+        },
+        "maxPages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "maxWidgets": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "maxWidgetsPerPage": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "maxStructuralTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "maxLogicalProcessors": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        }
+      },
+      "required": [
+        "maxMessageBytes"
+      ],
+      "additionalProperties": false
+    },
+    "Capabilities": {
+      "type": "object",
+      "properties": {
+        "display": {
+          "type": "boolean"
+        },
+        "touch": {
+          "type": "boolean"
+        },
+        "snapshots": {
+          "type": "boolean"
+        },
+        "schemaVersions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProtocolVersion"
+          },
+          "minItems": 1,
+          "maxItems": 1
+        },
+        "catalogVersions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProtocolVersion"
+          },
+          "minItems": 1,
+          "maxItems": 1
+        },
+        "widgets": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "text",
+              "metric",
+              "progress",
+              "button",
+              "status",
+              "media",
+              "clock",
+              "core_strip"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 8,
+          "uniqueItems": true
+        },
+        "progressArc": {
+          "type": "boolean"
+        },
+        "logicalCpu": {
+          "type": "boolean"
+        },
+        "gpu": {
+          "type": "boolean"
+        },
+        "temperature": {
+          "type": "boolean"
+        },
+        "power": {
+          "type": "boolean"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommandType"
+          },
+          "minItems": 0,
+          "maxItems": 5,
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Hello": {
+      "type": "object",
+      "properties": {
+        "appVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?$"
+        },
+        "deviceId": {
+          "$ref": "#/$defs/Id"
+        },
+        "board": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        }
+      },
+      "required": [
+        "appVersion",
+        "deviceId",
+        "capabilities",
+        "limits"
+      ],
+      "additionalProperties": false
+    },
+    "Welcome": {
+      "type": "object",
+      "properties": {
+        "heartbeatIntervalMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 30000
+        },
+        "offlineTimeoutMs": {
+          "type": "integer",
+          "minimum": 2000,
+          "maximum": 90000
+        },
+        "maxMessageBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 16384
+        }
+      },
+      "required": [
+        "heartbeatIntervalMs",
+        "offlineTimeoutMs",
+        "maxMessageBytes"
+      ],
+      "additionalProperties": false
+    },
+    "Heartbeat": {
+      "type": "object",
+      "properties": {
+        "applied": {
+          "$ref": "#/$defs/SnapshotRef"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MetricScope": {
+      "enum": [
+        "system",
+        "cpu_package",
+        "gpu_adapter",
+        "gpu_board",
+        "volume",
+        "media_session",
+        "system_input",
+        "external"
+      ]
+    },
+    "MetricOrigin": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "scope": {
+          "$ref": "#/$defs/MetricScope"
+        },
+        "hardwareId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sensorId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "provider",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
+    "MetricUnit": {
+      "enum": [
+        "%",
+        "B",
+        "°C",
+        "W",
+        "bool",
+        "text"
+      ]
+    },
+    "MetricQuality": {
+      "enum": [
+        "fresh",
+        "stale",
+        "unavailable"
+      ]
+    },
+    "MetricQualityReason": {
+      "$ref": "#/$defs/Code"
+    },
+    "LogicalItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "percent": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "percent"
+      ],
+      "additionalProperties": false
+    },
+    "LogicalBatch": {
+      "type": "object",
+      "properties": {
+        "sampleId": {
+          "$ref": "#/$defs/Id"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "physicalCores": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LogicalItem"
+          },
+          "minItems": 1,
+          "maxItems": 32
+        }
+      },
+      "required": [
+        "sampleId",
+        "offset",
+        "total",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "MetricValue": {
+      "oneOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 96,
+          "x-maxUtf8Bytes": 96
+        },
+        {
+          "$ref": "#/$defs/LogicalBatch"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "Metric": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "type": {
+          "enum": [
+            "number",
+            "boolean",
+            "text",
+            "logical_load"
+          ]
+        },
+        "unit": {
+          "$ref": "#/$defs/MetricUnit"
+        },
+        "value": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "receivedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "quality": {
+          "$ref": "#/$defs/MetricQuality"
+        },
+        "reason": {
+          "$ref": "#/$defs/MetricQualityReason"
+        },
+        "origin": {
+          "$ref": "#/$defs/MetricOrigin"
+        },
+        "ttlMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000
+        }
+      },
+      "required": [
+        "key",
+        "type",
+        "unit",
+        "value",
+        "quality",
+        "origin"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "number"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unit": {
+                "enum": [
+                  "%",
+                  "B",
+                  "°C",
+                  "W"
+                ]
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "boolean"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unit": {
+                "const": "bool"
+              },
+              "value": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "text"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unit": {
+                "const": "text"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 96,
+                    "x-maxUtf8Bytes": 96
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "logical_load"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unit": {
+                "const": "%"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/LogicalBatch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "quality": {
+                "const": "unavailable"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "value": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "quality": {
+                "const": "fresh"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "quality": {
+                "const": "stale"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "number"
+              },
+              "unit": {
+                "const": "%"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "minimum": 0,
+                "maximum": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "unit": {
+                "const": "B"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "unit": {
+                "const": "W"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "minimum": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "MetricsUpdate": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/Id"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Metric"
+          },
+          "minItems": 1,
+          "maxItems": 32
+        }
+      },
+      "required": [
+        "values"
+      ],
+      "additionalProperties": false,
+      "x-maxUtf8Bytes": 4096
+    },
+    "ActionRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "actionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/SHA256"
+        }
+      },
+      "required": [
+        "requestId",
+        "actionId",
+        "profileId",
+        "revision",
+        "snapshotHash"
+      ],
+      "additionalProperties": false
+    },
+    "ActionConfirm": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "actionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/SHA256"
+        },
+        "confirmationId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "requestId",
+        "actionId",
+        "profileId",
+        "revision",
+        "snapshotHash",
+        "confirmationId"
+      ],
+      "additionalProperties": false
+    },
+    "ExecutionStatus": {
+      "enum": [
+        "accepted",
+        "executing",
+        "confirmed_by_destination",
+        "partial",
+        "failed",
+        "expired",
+        "uncertain",
+        "confirmation_required",
+        "unavailable"
+      ]
+    },
+    "FeedbackStatus": {
+      "enum": [
+        "disabled",
+        "pending",
+        "accepted",
+        "played",
+        "failed",
+        "expired",
+        "uncertain"
+      ]
+    },
+    "ExecutionResult": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ExecutionStatus"
+        },
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "x-maxUtf8Bytes": 96
+        },
+        "destinationReference": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "FeedbackResult": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/FeedbackStatus"
+        },
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "reference": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "ActionResult": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "actionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/SHA256"
+        },
+        "executionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "execution": {
+          "$ref": "#/$defs/ExecutionResult"
+        },
+        "feedback": {
+          "$ref": "#/$defs/FeedbackResult"
+        },
+        "confirmationId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "requestId",
+        "actionId",
+        "profileId",
+        "revision",
+        "snapshotHash",
+        "executionId",
+        "execution",
+        "feedback"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "execution": {
+                "properties": {
+                  "status": {
+                    "const": "confirmation_required"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "confirmationId"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "confirmationId"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "CommandType": {
+      "enum": [
+        "media.playPause",
+        "media.next",
+        "media.previous",
+        "audio.setVolume",
+        "audio.setMute"
+      ]
+    },
+    "CommandExecute": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "command": {
+              "enum": [
+                "media.playPause",
+                "media.next",
+                "media.previous"
+              ]
+            },
+            "params": {
+              "$ref": "#/$defs/Empty"
+            },
+            "expiresAt": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "requestId",
+            "command",
+            "params",
+            "expiresAt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "command": {
+              "const": "audio.setVolume"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "percent": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "percent"
+              ],
+              "additionalProperties": false
+            },
+            "expiresAt": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "requestId",
+            "command",
+            "params",
+            "expiresAt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "command": {
+              "const": "audio.setMute"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "mute": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "mute"
+              ],
+              "additionalProperties": false
+            },
+            "expiresAt": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "requestId",
+            "command",
+            "params",
+            "expiresAt"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "x-maxUtf8Bytes": 2048
+    },
+    "CommandResult": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "command": {
+          "$ref": "#/$defs/CommandType"
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "failed",
+            "expired",
+            "uncertain",
+            "unavailable"
+          ]
+        },
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "observed": {
+          "$ref": "#/$defs/Metric"
+        }
+      },
+      "required": [
+        "requestId",
+        "command",
+        "status"
+      ],
+      "additionalProperties": false,
+      "x-maxUtf8Bytes": 2048
+    },
+    "PrivateOrigin": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^https?://[^/?#@\\s]+(?:[/?#]|$)"
+    },
+    "SecretRef": {
+      "type": "object",
+      "properties": {
+        "secretId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "secretId"
+      ],
+      "additionalProperties": false
+    },
+    "ActionHeader": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9-]+$"
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 512,
+              "pattern": "^[\\x20-\\x7E]*$"
+            },
+            {
+              "$ref": "#/$defs/SecretRef"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "AdminActionCreate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "x-maxUtf8Bytes": 96
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "confirmationRequired": {
+              "type": "boolean"
+            },
+            "allowedPanelIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Id"
+              },
+              "minItems": 0,
+              "maxItems": 100,
+              "uniqueItems": true
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 30000
+            },
+            "kind": {
+              "const": "home_assistant"
+            },
+            "config": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "$ref": "#/$defs/PrivateOrigin"
+                },
+                "credential": {
+                  "$ref": "#/$defs/SecretRef"
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024,
+                  "x-maxUtf8Bytes": 1024
+                },
+                "language": {
+                  "const": "pt-BR"
+                },
+                "agentId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 96
+                }
+              },
+              "required": [
+                "url",
+                "credential",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            "feedback": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "juvenal_tts"
+                },
+                "destinationId": {
+                  "$ref": "#/$defs/Id"
+                }
+              },
+              "required": [
+                "kind",
+                "destinationId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "enabled",
+            "confirmationRequired",
+            "allowedPanelIds",
+            "timeoutMs",
+            "config"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "x-maxUtf8Bytes": 96
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "confirmationRequired": {
+              "type": "boolean"
+            },
+            "allowedPanelIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Id"
+              },
+              "minItems": 0,
+              "maxItems": 100,
+              "uniqueItems": true
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 30000
+            },
+            "kind": {
+              "const": "webhook"
+            },
+            "config": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "$ref": "#/$defs/PrivateOrigin"
+                },
+                "method": {
+                  "enum": [
+                    "POST",
+                    "PUT",
+                    "PATCH",
+                    "DELETE",
+                    "GET"
+                  ]
+                },
+                "headers": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ActionHeader"
+                  },
+                  "minItems": 0,
+                  "maxItems": 32
+                },
+                "body": {
+                  "type": [
+                    "object",
+                    "array",
+                    "null"
+                  ],
+                  "x-maxUtf8Bytes": 16384
+                },
+                "resultTextPath": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^[A-Za-z0-9_.-]+$"
+                }
+              },
+              "required": [
+                "url",
+                "method"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "name",
+            "enabled",
+            "confirmationRequired",
+            "allowedPanelIds",
+            "timeoutMs",
+            "kind",
+            "config"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HomeAssistantOutbound": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "x-maxUtf8Bytes": 1024
+        },
+        "language": {
+          "const": "pt-BR"
+        },
+        "agent_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        }
+      },
+      "required": [
+        "text",
+        "language"
+      ],
+      "additionalProperties": false
+    },
+    "JuvenalOutbound": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "event_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "kind": {
+          "const": "notification"
+        },
+        "producer": {
+          "const": "nexapanel"
+        },
+        "occurred_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "expires_in_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "humanize": {
+          "const": false
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "x-maxUtf8Bytes": 2048
+        },
+        "device_id": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "kind",
+        "producer",
+        "occurred_at",
+        "expires_in_seconds",
+        "humanize",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "HelloMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "hello"
+        },
+        "payload": {
+          "$ref": "#/$defs/Hello"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "WelcomeMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "welcome"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/Welcome"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "HeartbeatMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "heartbeat"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/Heartbeat"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "HeartbeatAckMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "heartbeat.ack"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/Heartbeat"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "SnapshotAvailableMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "snapshot.available"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/SnapshotRef"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "SnapshotAppliedMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "snapshot.applied"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/SnapshotRef"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "SnapshotRejectedMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "snapshot.rejected"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/SnapshotRejected"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "MetricsUpdateMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "metrics.update"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/MetricsUpdate"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilitiesUpdateMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "capabilities.update"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/Capabilities"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "ActionRequestMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "action.request"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/ActionRequest"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "ActionConfirmMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "action.confirm"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/ActionConfirm"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "ActionResultMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "action.result"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/ActionResult"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "CommandExecuteMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "command.execute"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/CommandExecute"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "CommandResultMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "command.result"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/CommandResult"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "ErrorMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "error"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/WireError"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "Envelope": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/HelloMessage"
+        },
+        {
+          "$ref": "#/$defs/WelcomeMessage"
+        },
+        {
+          "$ref": "#/$defs/HeartbeatMessage"
+        },
+        {
+          "$ref": "#/$defs/HeartbeatAckMessage"
+        },
+        {
+          "$ref": "#/$defs/SnapshotAvailableMessage"
+        },
+        {
+          "$ref": "#/$defs/SnapshotAppliedMessage"
+        },
+        {
+          "$ref": "#/$defs/SnapshotRejectedMessage"
+        },
+        {
+          "$ref": "#/$defs/MetricsUpdateMessage"
+        },
+        {
+          "$ref": "#/$defs/CapabilitiesUpdateMessage"
+        },
+        {
+          "$ref": "#/$defs/ActionRequestMessage"
+        },
+        {
+          "$ref": "#/$defs/ActionConfirmMessage"
+        },
+        {
+          "$ref": "#/$defs/ActionResultMessage"
+        },
+        {
+          "$ref": "#/$defs/CommandExecuteMessage"
+        },
+        {
+          "$ref": "#/$defs/CommandResultMessage"
+        },
+        {
+          "$ref": "#/$defs/ErrorMessage"
+        }
+      ],
+      "x-maxUtf8Bytes": 16384
+    }
+  }
+}

@@ -2,8 +2,10 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -19,6 +21,9 @@
 #include "board_touch.h"
 #include "driver/ledc.h"
 #include "panel_connectivity.h"
+#include "panel_fonts.h"
+#include "panel_theme.h"
+#include "panel_view.h"
 
 #define AUTO_INTERVAL_MS 10000
 #define IDLE_AFTER_TOUCH_MS 30000
@@ -27,9 +32,8 @@ static const char *TAG = "cyd-panel";
 static lv_display_t *display;
 static lv_indev_t *pointer;
 static lv_obj_t *title_label;
-static lv_obj_t *body_label;
-static lv_obj_t *footer_label;
 static lv_obj_t *mode_button_label;
+static lv_obj_t *mode_button;
 static bool autorotate = false;
 static uint8_t page_index = 0;
 static int64_t last_interaction_ms = 0;
@@ -45,6 +49,7 @@ static bool touch_cancelled = false;
 static bool network_started;
 static esp_err_t network_start_error;
 static lv_obj_t *network_label;
+static lv_obj_t *network_icon, *network_slash;
 static lv_obj_t *setup_overlay;
 static lv_obj_t *setup_details;
 static lv_obj_t *setup_message;
@@ -55,22 +60,17 @@ static uint8_t applied_brightness = 100;
 static bool backlight_pwm;
 static uint32_t auto_interval_ms = AUTO_INTERVAL_MS;
 static uint32_t idle_resume_ms = IDLE_AFTER_TOUCH_MS;
+static panel_snapshot_t *local_snapshot, *current_snapshot;
+static int pending_page = -1;
+static int64_t last_view_refresh_ms, action_deadline;
+static panel_action_request_t current_action;
+static uint8_t action_page;
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
 static lv_obj_t *diagnostic_coordinates;
 static lv_obj_t *diagnostic_event;
 static unsigned diagnostic_clicks;
 static board_touch_point_t diagnostic_point;
 #endif
-static const char *page_titles[] = {"COMPUTADOR", "PLAYER", "AUTOMACOES", "MONITORAMENTO", "EVENTOS"};
-static const char *page_descriptions[] = {
-    "CPU: --%    RAM: --%\n\nAguardando agente do PC.\nDados reais na proxima fase.",
-    "Nenhum player conectado.\n\nPlay / Pause / Volume\nserao integrados depois.",
-    "Luz da suite\nModo noturno\n\nBotoes e acoes serao\nconfigurados pelo navegador.",
-    "Proxmox / Docker / Servicos\n\nAguardando servidor central.\nSem metricas simuladas.",
-    "Webhook HTTP generico\n\nDestinos e body serao\ncadastrados no servidor."
-};
-#define PAGE_COUNT (sizeof(page_titles)/sizeof(page_titles[0]))
-
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
 static void save_mode(void) {
@@ -169,13 +169,62 @@ static void touch_cb(lv_indev_t *dev, lv_indev_data_t *data) {
     touch_prev = pressed;
 }
 
+static void widget_clicked(const panel_widget_t *widget) {
+    if (!current_snapshot || touch_swiping || touch_cancelled || setup_overlay) return;
+    const panel_snapshot_t *snapshot = current_snapshot;
+    last_interaction_ms = now_ms();
+    if (widget->target) {
+        pending_page = panel_snapshot_find_page(snapshot, panel_snapshot_text(snapshot, widget->target));
+        return;
+    }
+    if (!widget->action) return;
+    const char *action = panel_snapshot_text(snapshot, widget->action);
+    if (action_deadline) return;
+    panel_action_request_t request = {
+        .reference = snapshot->reference,
+        .generation = snapshot->generation,
+    };
+    panel_client_random_hex(request.request_id, 16);
+    snprintf(request.action_id, sizeof(request.action_id), "%s", action);
+    if (snapshot == local_snapshot || !panel_connectivity_send_action(&request)) {
+        panel_view_action_feedback(action, "Indisponível");
+    } else {
+        current_action = request;
+        action_page = page_index;
+        action_deadline = now_ms() + 15000;
+        panel_view_action_feedback(action, "Aguardando…");
+    }
+}
+
+static void show_mode(void) {
+    if (current_snapshot && current_snapshot != local_snapshot) {
+        const panel_nav_mode_t mode = current_snapshot->navigation;
+        lv_label_set_text(mode_button_label, mode == PANEL_NAV_AUTOMATIC ? "AUTO" :
+            mode == PANEL_NAV_HYBRID ? "HÍBR." : "MANUAL");
+        lv_obj_add_state(mode_button, LV_STATE_DISABLED);
+    } else {
+        lv_obj_remove_state(mode_button, LV_STATE_DISABLED);
+        lv_label_set_text(mode_button_label, autorotate ? "AUTO" : "MANUAL");
+    }
+}
+
+static bool show_page(panel_snapshot_t *snapshot, uint8_t index) {
+    if (!snapshot || !panel_view_show(lv_screen_active(), snapshot, index, snapshot == local_snapshot, widget_clicked))
+        return false;
+    current_snapshot = snapshot;
+    page_index = index;
+    lv_label_set_text(title_label, panel_snapshot_text(snapshot, snapshot->pages[index].title));
+    show_mode();
+    panel_view_refresh(now_ms(), network_status.clock_ready, network_status.state == PANEL_NETWORK_CONNECTED);
+    last_auto_ms = now_ms();
+    return true;
+}
+
 static void set_page(int delta) {
-    page_index = (uint8_t)((page_index + PAGE_COUNT + delta) % PAGE_COUNT);
-    lv_label_set_text_fmt(title_label, "%s", page_titles[page_index]);
-    lv_label_set_text(body_label, page_descriptions[page_index]);
-    lv_label_set_text_fmt(footer_label, "%u / %u   |   %s",
-                          (unsigned)page_index + 1, (unsigned)PAGE_COUNT,
-                          autorotate ? "AUTO" : "MANUAL");
+    if (!current_snapshot) return;
+    int count = current_snapshot->page_count;
+    int index = (page_index + count + delta) % count;
+    if (index != page_index) show_page(current_snapshot, index);
     last_auto_ms = now_ms();
 }
 
@@ -188,19 +237,32 @@ static void next_cb(lv_event_t *event) {
     last_interaction_ms = now_ms(); set_page(1);
 }
 static void mode_cb(lv_event_t *event) {
-    if (touch_swiping || touch_cancelled) return;
+    if (touch_swiping || touch_cancelled || current_snapshot != local_snapshot) return;
     autorotate = !autorotate;
     save_mode();
-    lv_label_set_text(mode_button_label, autorotate ? "AUTO ON" : "AUTO OFF");
+    show_mode();
     last_interaction_ms = now_ms();
-    set_page(0);
+}
+
+static void home_cb(lv_event_t *event) {
+    if (touch_swiping || touch_cancelled || !current_snapshot) return;
+    pending_page = current_snapshot->home;
 }
 
 static lv_obj_t *button_at(lv_obj_t *parent, const char *text, int x, int y, int w,
-                           lv_event_cb_t callback, lv_obj_t **label_out) {
+                           uint32_t accent, bool filled, lv_event_cb_t callback, lv_obj_t **label_out) {
     lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_remove_style_all(btn);
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_pos(btn, x, y);
     lv_obj_set_size(btn, w, 38);
+    lv_color_t tint = lv_color_hex(accent);
+    panel_theme_card(btn, filled ? tint : lv_color_hex(PANEL_THEME_SURFACE), lv_color_hex(PANEL_THEME_BORDER));
+    lv_color_t pressed = filled ? lv_color_mix(lv_color_hex(PANEL_THEME_BACKGROUND), tint, 38) :
+        lv_color_hex(PANEL_THEME_PRESSED);
+    lv_obj_set_style_bg_color(btn, pressed, LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(btn, lv_color_hex(filled ? PANEL_THEME_INK : accent), 0);
+    lv_obj_set_style_text_color(btn, lv_color_hex(PANEL_THEME_DISABLED), LV_STATE_DISABLED);
     lv_obj_add_event_cb(btn, callback, LV_EVENT_CLICKED, NULL);
     lv_obj_t *label = lv_label_create(btn);
     lv_label_set_text(label, text);
@@ -265,44 +327,52 @@ static void update_network_ui(void) {
         if (!mode_pending_until || now_ms() >= mode_pending_until) {
             if (autorotate != network_status.preferences.autorotate) {
                 autorotate = network_status.preferences.autorotate;
-                lv_label_set_text(mode_button_label, autorotate ? "AUTO ON" : "AUTO OFF");
-                set_page(0);
+                show_mode();
             }
             mode_pending_until = 0;
         }
     }
     const char *text;
     switch (network_status.state) {
-        case PANEL_NETWORK_UNCONFIGURED: text = "Toque WI-FI para configurar a rede"; break;
-        case PANEL_NETWORK_SETUP: text = "Wi-Fi: configuracao local aberta"; break;
-        case PANEL_NETWORK_WIFI_CONNECTING: text = "Wi-Fi: conectando..."; break;
-        case PANEL_NETWORK_WIFI_OFFLINE: text = "Wi-Fi offline | configurar: WI-FI"; break;
-        case PANEL_NETWORK_CLOCK_WAIT: text = "Sincronizando hora para HTTPS"; break;
-        case PANEL_NETWORK_SERVER_CONNECTING: text = "Conectando ao servidor..."; break;
-        case PANEL_NETWORK_CONNECTED: text = "Servidor conectado"; break;
-        case PANEL_NETWORK_REVOKED: text = "Acesso revogado | configurar: WI-FI"; break;
-        case PANEL_NETWORK_PAIRING_EXPIRED: text = "Pareamento expirou | toque WI-FI"; break;
-        case PANEL_NETWORK_PAIRING_REJECTED: text = "Pareamento rejeitado | toque WI-FI"; break;
-        case PANEL_NETWORK_EXCHANGE_LOST: text = "Novo pareamento | toque WI-FI"; break;
-        case PANEL_NETWORK_STORAGE_ERROR: text = "Falha ao salvar | toque WI-FI"; break;
-        case PANEL_NETWORK_PROTOCOL_ERROR: text = "Contrato V1 incompativel"; break;
-        case PANEL_NETWORK_PAIRING: text = "Aguardando aprovacao no navegador"; break;
-        default: text = "Servidor offline | configurar: WI-FI"; break;
+        case PANEL_NETWORK_UNCONFIGURED: text = "Configurar Wi-Fi"; break;
+        case PANEL_NETWORK_SETUP: text = "Configurando Wi-Fi"; break;
+        case PANEL_NETWORK_WIFI_CONNECTING: text = "Conectando Wi-Fi"; break;
+        case PANEL_NETWORK_CLOCK_WAIT: text = "Sincronizando hora"; break;
+        case PANEL_NETWORK_SERVER_CONNECTING: text = "Conectando…"; break;
+        case PANEL_NETWORK_CONNECTED: text = "Conectado"; break;
+        case PANEL_NETWORK_REVOKED: text = "Acesso revogado"; break;
+        case PANEL_NETWORK_PAIRING_EXPIRED: text = "Pareamento expirou"; break;
+        case PANEL_NETWORK_PAIRING_REJECTED: text = "Pareamento rejeitado"; break;
+        case PANEL_NETWORK_EXCHANGE_LOST: text = "Novo pareamento"; break;
+        case PANEL_NETWORK_STORAGE_ERROR: text = "Falha ao salvar"; break;
+        case PANEL_NETWORK_PROTOCOL_ERROR: text = "Contrato incompatível"; break;
+        case PANEL_NETWORK_PAIRING: text = "Aguardando aprovação"; break;
+        default: text = "Desconectado"; break;
     }
+    char message[96];
     if (network_status.state == PANEL_NETWORK_PAIRING && network_status.pairing_code[0])
-        lv_label_set_text_fmt(network_label, "APROVAR NO SERVIDOR: %s", network_status.pairing_code);
+        snprintf(message, sizeof(message), "Código: %s", network_status.pairing_code);
     else if (network_status.detail[0] && !network_status.setup_active)
-        lv_label_set_text(network_label, network_status.detail);
-    else lv_label_set_text_fmt(network_label, "%s%s", network_status.development ? "DEV HTTP | " : "", text);
+        snprintf(message, sizeof(message), "%s", network_status.detail);
+    else snprintf(message, sizeof(message), "%s", text);
+    if (strcmp(lv_label_get_text(network_label), message)) lv_label_set_text(network_label, message);
+    bool online = network_status.state == PANEL_NETWORK_CONNECTED;
+    if (online != lv_obj_has_flag(network_slash, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_set_style_text_color(network_icon, lv_color_hex(online ? PANEL_THEME_MINT : PANEL_THEME_RED), 0);
+        lv_obj_set_style_text_color(network_label, lv_color_hex(online ? PANEL_THEME_MINT : PANEL_THEME_MUTED), 0);
+        if (online) lv_obj_add_flag(network_slash, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(network_slash, LV_OBJ_FLAG_HIDDEN);
+    }
     if (network_status.setup_active && !setup_overlay) {
         setup_overlay = lv_obj_create(lv_screen_active());
         lv_obj_remove_style_all(setup_overlay);
         lv_obj_set_size(setup_overlay, LCD_W, LCD_H);
-        lv_obj_set_style_bg_color(setup_overlay, lv_color_hex(0x101923), 0);
+        lv_obj_set_style_bg_color(setup_overlay, lv_color_hex(PANEL_THEME_BACKGROUND), 0);
         lv_obj_set_style_bg_opa(setup_overlay, LV_OPA_COVER, 0);
         lv_obj_remove_flag(setup_overlay, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_t *heading = lv_label_create(setup_overlay);
         lv_obj_set_pos(heading, 12, 10);
+        lv_obj_set_style_text_color(heading, lv_color_hex(PANEL_THEME_CYAN), 0);
         lv_label_set_text(heading, "CONFIGURAR NEXAPANEL");
         setup_details = lv_label_create(setup_overlay);
         lv_obj_set_pos(setup_details, 12, 38);
@@ -311,7 +381,8 @@ static void update_network_ui(void) {
         lv_obj_set_pos(setup_message, 12, 168);
         lv_obj_set_width(setup_message, 296);
         lv_label_set_long_mode(setup_message, LV_LABEL_LONG_DOT);
-        button_at(setup_overlay, "Fechar setup", 8, 192, 304, cancel_setup_cb, NULL);
+        lv_obj_set_style_text_color(setup_message, lv_color_hex(PANEL_THEME_GOLD), 0);
+        button_at(setup_overlay, "Fechar setup", 8, 192, 304, PANEL_THEME_CYAN, true, cancel_setup_cb, NULL);
         pending_swipe = 0;
     }
     if (network_status.setup_active) {
@@ -328,6 +399,97 @@ static void update_network_ui(void) {
         last_interaction_ms = now_ms();
         set_page(0);
     }
+}
+
+static void update_snapshot(void) {
+    if (!network_started || setup_overlay || touch_prev) return;
+    uint32_t generation;
+    panel_snapshot_t *candidate = panel_connectivity_take_snapshot(&generation);
+    if (current_snapshot && current_snapshot != local_snapshot && current_snapshot->generation != generation) {
+        panel_snapshot_t *previous = current_snapshot;
+        panel_view_clear();
+        current_snapshot = NULL;
+        panel_snapshot_free(previous);
+        pending_page = -1;
+        action_deadline = 0;
+        if (local_snapshot) show_page(local_snapshot, local_snapshot->home);
+    }
+    if (!candidate) return;
+    panel_snapshot_t *previous = current_snapshot;
+    int index = candidate->home;
+    if (previous && !strcmp(previous->reference.profile_id, candidate->reference.profile_id)) {
+        const char *id = panel_snapshot_text(previous, previous->pages[page_index].id);
+        const int retained = panel_snapshot_find_page(candidate, id);
+        if (retained >= 0) index = retained;
+    }
+    if (!show_page(candidate, index)) {
+        panel_connectivity_snapshot_result(candidate, "unavailable");
+        panel_snapshot_free(candidate);
+        return;
+    }
+    pending_page = -1;
+    action_deadline = 0;
+    last_interaction_ms = now_ms();
+    if (previous != local_snapshot) panel_snapshot_free(previous);
+    lv_refr_now(display);
+    panel_connectivity_snapshot_result(candidate, NULL);
+    ESP_LOGI(TAG, "Revisão %lu aplicada: %u páginas, %u widgets, heap mínimo %lu, maior bloco %u",
+        (unsigned long)candidate->reference.revision, (unsigned)candidate->page_count,
+        (unsigned)candidate->widget_count, (unsigned long)esp_get_minimum_free_heap_size(),
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+}
+
+static const char *action_feedback(const char *status) {
+    if (!strcmp(status, "confirmed_by_destination")) return "Confirmado";
+    if (!strcmp(status, "accepted")) return "Aceito";
+    if (!strcmp(status, "executing")) return "Executando…";
+    if (!strcmp(status, "partial")) return "Parcial";
+    if (!strcmp(status, "confirmation_required")) return "Confirmação necessária";
+    if (!strcmp(status, "expired")) return "Expirado";
+    if (!strcmp(status, "uncertain")) return "Sem confirmação";
+    if (!strcmp(status, "failed")) return "Falha";
+    return "Indisponível";
+}
+
+static void update_action(int64_t now, bool online) {
+    panel_action_result_t result;
+    bool available = panel_connectivity_take_action_result(&result);
+    if (!action_deadline) return;
+    const char *feedback = NULL;
+    bool terminal = true;
+    if (available && !strcmp(result.request_id, current_action.request_id) &&
+        !strcmp(result.action_id, current_action.action_id) &&
+        panel_snapshot_same(&result.reference, &current_action.reference)) {
+        feedback = action_feedback(result.status);
+        terminal = strcmp(result.status, "accepted") && strcmp(result.status, "executing");
+    }
+    else if (!online || now >= action_deadline) feedback = "Sem confirmação";
+    if (feedback) {
+        if (page_index == action_page) panel_view_action_feedback(current_action.action_id, feedback);
+        if (terminal) action_deadline = 0;
+    }
+}
+
+static void tick_pages(void) {
+    if (setup_overlay || !current_snapshot) return;
+    int64_t now = now_ms();
+    bool online = network_status.state == PANEL_NETWORK_CONNECTED;
+    update_action(now, online);
+    if (pending_page >= 0) {
+        if (pending_page != page_index) show_page(current_snapshot, pending_page);
+        pending_page = -1;
+        last_interaction_ms = now;
+    }
+    if (now - last_view_refresh_ms >= 250) {
+        panel_view_refresh(now, time(NULL) >= 1704067200, online);
+        last_view_refresh_ms = now;
+    }
+    bool local = current_snapshot == local_snapshot;
+    panel_nav_mode_t mode = local ? (autorotate ? PANEL_NAV_HYBRID : PANEL_NAV_MANUAL) : current_snapshot->navigation;
+    uint32_t interval = local ? auto_interval_ms : current_snapshot->interval_ms;
+    uint32_t idle = local ? idle_resume_ms : current_snapshot->idle_ms;
+    if (!touch_prev && mode != PANEL_NAV_MANUAL && now - last_auto_ms >= interval &&
+        (mode == PANEL_NAV_AUTOMATIC || now - last_interaction_ms >= idle)) set_page(1);
 }
 
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
@@ -369,31 +531,73 @@ static void init_touch_diagnostics(void) {
 }
 #endif
 
+static void init_network_indicator(lv_obj_t *screen) {
+    lv_obj_t *indicator = lv_obj_create(screen);
+    lv_obj_remove_style_all(indicator);
+    lv_obj_remove_flag(indicator, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(indicator, 160, PANEL_CONTENT_TOP);
+    lv_obj_align(indicator, LV_ALIGN_TOP_RIGHT, -4, 0);
+    lv_obj_set_flex_flow(indicator, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(indicator, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(indicator, 4, 0);
+#if LV_FONT_MONTSERRAT_12
+    lv_obj_set_style_text_font(indicator, &panel_font_12, 0);
+#endif
+
+    lv_obj_t *wifi = lv_obj_create(indicator);
+    lv_obj_remove_style_all(wifi);
+    lv_obj_remove_flag(wifi, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(wifi, 15, 17);
+    network_icon = lv_label_create(wifi);
+    lv_obj_center(network_icon);
+    lv_label_set_text(network_icon, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(network_icon, lv_color_hex(PANEL_THEME_RED), 0);
+    static const lv_point_precise_t slash[] = {{0, 12}, {13, 0}};
+    network_slash = lv_line_create(wifi);
+    lv_line_set_points(network_slash, slash, 2);
+    lv_obj_center(network_slash);
+    lv_obj_set_style_line_color(network_slash, lv_color_hex(PANEL_THEME_RED), 0);
+
+    network_label = lv_label_create(indicator);
+    lv_obj_set_style_max_width(network_label, 141, 0);
+    lv_label_set_long_mode(network_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_color(network_label, lv_color_hex(PANEL_THEME_MUTED), 0);
+    lv_label_set_text(network_label, "Wi-Fi: iniciando...");
+}
+
+static void draw_chrome(lv_obj_t *screen, int y, int height, lv_border_side_t separator) {
+    lv_obj_t *bar = lv_obj_create(screen);
+    lv_obj_remove_style_all(bar);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(bar, 0, y);
+    lv_obj_set_size(bar, LCD_W, height);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(PANEL_THEME_CHROME), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_side(bar, separator, 0);
+    lv_obj_set_style_border_width(bar, 1, 0);
+    lv_obj_set_style_border_color(bar, lv_color_hex(PANEL_THEME_BORDER), 0);
+}
+
 static void init_ui(void) {
     lv_obj_t *screen = lv_screen_active();
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x101923), 0);
-    lv_obj_set_style_text_color(screen, lv_color_hex(0xEAF1FB), 0);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(PANEL_THEME_BACKGROUND), 0);
+    lv_obj_set_style_text_color(screen, lv_color_hex(PANEL_THEME_TEXT), 0);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    draw_chrome(screen, 0, PANEL_CONTENT_TOP, LV_BORDER_SIDE_BOTTOM);
+    draw_chrome(screen, PANEL_CONTENT_END, LCD_H - PANEL_CONTENT_END, LV_BORDER_SIDE_TOP);
     title_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(title_label, LV_FONT_DEFAULT, 0);
-    lv_obj_set_pos(title_label, 12, 9);
-    body_label = lv_label_create(screen);
-    lv_obj_set_pos(body_label, 14, 45);
-    lv_obj_set_width(body_label, 292);
-    lv_label_set_long_mode(body_label, LV_LABEL_LONG_WRAP);
-    footer_label = lv_label_create(screen);
-    lv_obj_set_pos(footer_label, 14, 156);
-    button_at(screen, "<", 8, 192, 44, prev_cb, NULL);
-    button_at(screen, "AUTO OFF", 60, 192, 100, mode_cb, &mode_button_label);
-    button_at(screen, "WI-FI", 168, 192, 84, network_button_cb, NULL);
-    button_at(screen, ">", 260, 192, 52, next_cb, NULL);
-    lv_label_set_text(mode_button_label, autorotate ? "AUTO ON" : "AUTO OFF");
-    network_label = lv_label_create(screen);
-    lv_obj_set_pos(network_label, 8, 171);
-    lv_obj_set_width(network_label, 304);
-    lv_label_set_long_mode(network_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_label_set_text(network_label, "Wi-Fi: iniciando...");
-    set_page(0);
+    lv_obj_set_pos(title_label, 8, 2);
+    lv_obj_set_width(title_label, 146);
+    lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
+    lv_label_set_text(title_label, "NexaPanel");
+    button_at(screen, LV_SYMBOL_LEFT, 4, 201, 40, PANEL_THEME_MUTED, false, prev_cb, NULL);
+    button_at(screen, LV_SYMBOL_HOME " Início", 48, 201, 64, PANEL_THEME_TEAL, false, home_cb, NULL);
+    mode_button = button_at(screen, "MANUAL", 116, 201, 85, PANEL_THEME_VIOLET, false, mode_cb, &mode_button_label);
+    button_at(screen, LV_SYMBOL_WIFI " Wi-Fi", 205, 201, 67, PANEL_THEME_CYAN, false, network_button_cb, NULL);
+    button_at(screen, LV_SYMBOL_RIGHT, 276, 201, 40, PANEL_THEME_MUTED, false, next_cb, NULL);
+    init_network_indicator(screen);
+    local_snapshot = panel_snapshot_default();
+    if (local_snapshot) show_page(local_snapshot, local_snapshot->home);
 }
 
 static void tick_cb(void *arg) { lv_tick_inc(2); }
@@ -443,6 +647,7 @@ void app_main(void) {
     lv_init();
     display = lv_display_create(LCD_W, LCD_H);
     assert(display);
+    lv_obj_set_style_text_font(lv_screen_active(), &panel_font_14, 0);
     /* Format must be set BEFORE deriving stride and registering the draw buffer. */
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
     const size_t stride = lv_draw_buf_width_to_stride(LCD_W, LV_COLOR_FORMAT_RGB565);
@@ -462,8 +667,8 @@ void app_main(void) {
 #ifdef CONFIG_NEXAPANEL_DISPLAY_SELF_TEST
     show_lvgl_color_test();
 #endif
-    init_ui();
 #ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
+    init_ui();
     network_start_error = panel_connectivity_start();
     network_started = network_start_error == ESP_OK;
     if (!network_started) {
@@ -482,6 +687,7 @@ void app_main(void) {
         lv_timer_handler();
 #ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
         update_network_ui();
+        update_snapshot();
 #endif
         if (pending_swipe != 0) {
             const int direction = pending_swipe;
@@ -493,9 +699,7 @@ void app_main(void) {
 #endif
         }
 #ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
-        int64_t t = now_ms();
-        if (!setup_overlay && autorotate && (t - last_interaction_ms) >= idle_resume_ms &&
-            (t - last_auto_ms) >= auto_interval_ms) set_page(1);
+        tick_pages();
 #endif
         vTaskDelay(pdMS_TO_TICKS(10));
     }

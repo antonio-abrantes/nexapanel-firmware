@@ -40,6 +40,14 @@ static panel_identity_t identity;
 static panel_connectivity_status_t public_status;
 static panel_snapshot_reference_t pending_snapshot;
 static bool snapshot_pending;
+static panel_snapshot_t *staged_snapshot;
+static uint32_t snapshot_generation = 1;
+static panel_snapshot_reference_t applied_snapshot, report_reference;
+static const char *report_error;
+static bool report_pending;
+static panel_action_request_t pending_action_request;
+static panel_action_result_t pending_action_result;
+static bool action_request_pending, action_result_pending;
 static portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t commands;
 static EventGroupHandle_t wifi_events;
@@ -78,7 +86,19 @@ void panel_connectivity_get_status(panel_connectivity_status_t *status) {
     portEXIT_CRITICAL(&status_lock);
 }
 
+static void invalidate_snapshots(void) {
+    portENTER_CRITICAL(&status_lock);
+    ++snapshot_generation;
+    panel_snapshot_t *discarded = staged_snapshot;
+    staged_snapshot = NULL;
+    snapshot_pending = report_pending = action_request_pending = action_result_pending = false;
+    applied_snapshot = (panel_snapshot_reference_t){0};
+    portEXIT_CRITICAL(&status_lock);
+    panel_snapshot_free(discarded);
+}
+
 static void publish(panel_network_state_t state) {
+    if (state == PANEL_NETWORK_REVOKED && public_status.state != state) invalidate_snapshots();
     panel_connectivity_status_t status = {
         .state = state, .preferences = preferences, .configured = configured,
         .clock_ready = time(NULL) >= 1704067200, .setup_active = setup_active,
@@ -94,7 +114,7 @@ static void publish(panel_network_state_t state) {
     snprintf(status.detail, sizeof(status.detail), "%s", detail);
     portENTER_CRITICAL(&status_lock);
     public_status = status;
-    if (state != PANEL_NETWORK_CONNECTED) snapshot_pending = false;
+    if (state != PANEL_NETWORK_CONNECTED) snapshot_pending = action_request_pending = false;
     portEXIT_CRITICAL(&status_lock);
 }
 
@@ -105,16 +125,96 @@ static void snapshot_available(const panel_snapshot_reference_t *reference) {
     portEXIT_CRITICAL(&status_lock);
 }
 
-bool panel_connectivity_take_snapshot(panel_snapshot_reference_t *reference) {
-    if (!reference) return false;
+panel_snapshot_t *panel_connectivity_take_snapshot(uint32_t *generation) {
     portENTER_CRITICAL(&status_lock);
-    bool available = snapshot_pending;
-    if (available) {
-        *reference = pending_snapshot;
-        snapshot_pending = false;
+    *generation = snapshot_generation;
+    panel_snapshot_t *snapshot = staged_snapshot;
+    staged_snapshot = NULL;
+    portEXIT_CRITICAL(&status_lock);
+    return snapshot;
+}
+
+void panel_connectivity_snapshot_result(const panel_snapshot_t *snapshot, const char *error) {
+    portENTER_CRITICAL(&status_lock);
+    if (snapshot->generation == snapshot_generation) {
+        if (!error) applied_snapshot = snapshot->reference;
+        report_reference = snapshot->reference;
+        report_error = error;
+        report_pending = true;
     }
     portEXIT_CRITICAL(&status_lock);
+}
+
+bool panel_connectivity_send_action(const panel_action_request_t *request) {
+    portENTER_CRITICAL(&status_lock);
+    bool accepted = public_status.state == PANEL_NETWORK_CONNECTED && request->generation == snapshot_generation &&
+        !action_request_pending && panel_snapshot_same(&applied_snapshot, &request->reference);
+    if (accepted) {
+        pending_action_request = *request;
+        action_request_pending = true;
+    }
+    portEXIT_CRITICAL(&status_lock);
+    return accepted;
+}
+
+bool panel_connectivity_take_action_result(panel_action_result_t *result) {
+    portENTER_CRITICAL(&status_lock);
+    bool available = action_result_pending;
+    if (available) *result = pending_action_result;
+    action_result_pending = false;
+    portEXIT_CRITICAL(&status_lock);
     return available;
+}
+
+static void service_panel(void) {
+    panel_snapshot_reference_t announced, report, applied;
+    panel_action_request_t action;
+    const char *error;
+    portENTER_CRITICAL(&status_lock);
+    bool download = snapshot_pending;
+    bool notify = report_pending;
+    bool send_action = action_request_pending;
+    announced = pending_snapshot;
+    applied = applied_snapshot;
+    report = report_reference;
+    action = pending_action_request;
+    error = report_error;
+    snapshot_pending = report_pending = action_request_pending = false;
+    portEXIT_CRITICAL(&status_lock);
+    if (notify && !panel_client_snapshot_report(&report, error)) {
+        portENTER_CRITICAL(&status_lock);
+        if (!report_pending) {
+            report_reference = report;
+            report_error = error;
+            report_pending = true;
+        }
+        portEXIT_CRITICAL(&status_lock);
+    }
+    if (send_action) panel_client_send_action(&action);
+    panel_action_result_t action_result;
+    if (panel_client_take_action_result(&action_result)) {
+        portENTER_CRITICAL(&status_lock);
+        pending_action_result = action_result;
+        action_result_pending = true;
+        portEXIT_CRITICAL(&status_lock);
+    }
+    if (!download) return;
+    if (panel_snapshot_same(&announced, &applied)) {
+        panel_client_snapshot_report(&announced, NULL);
+        return;
+    }
+    panel_snapshot_t *candidate = panel_client_snapshot_download(&announced, &error);
+    if (!candidate) {
+        ESP_LOGW(TAG, "Snapshot recusado (revisão %lu): %s", (unsigned long)announced.revision, error);
+        panel_client_snapshot_report(&announced, error);
+        return;
+    }
+    portENTER_CRITICAL(&status_lock);
+    panel_snapshot_t *discarded = staged_snapshot;
+    candidate->generation = snapshot_generation;
+    staged_snapshot = candidate;
+    portEXIT_CRITICAL(&status_lock);
+    panel_snapshot_free(discarded);
 }
 
 static esp_err_t queue_command(command_kind_t kind, bool mode) {
@@ -312,6 +412,7 @@ static void apply_submission(void) {
     if (err == ESP_OK && (submission->reset_pairing || strcmp(identity.server_url, network.server_url) != 0)) {
         panel_settings_default_identity(&identity, network.server_url);
         err = panel_settings_save_identity(&identity);
+        if (err == ESP_OK) invalidate_snapshots();
         if (err == ESP_OK && submission->reset_pairing) ESP_LOGI(TAG, "Novo pareamento solicitado pelo setup");
     }
     if (err != ESP_OK) {
@@ -424,7 +525,11 @@ static void connectivity_task(void *argument) {
                 } else schedule_wifi_retry(now);
             }
             publish((xEventGroupGetBits(wifi_events) & WIFI_CONNECTING) ? PANEL_NETWORK_WIFI_CONNECTING : PANEL_NETWORK_WIFI_OFFLINE);
-        } else publish(client_state(panel_client_step(true, now)));
+        } else {
+            panel_network_state_t state = client_state(panel_client_step(true, now));
+            publish(state);
+            if (state == PANEL_NETWORK_CONNECTED) service_panel();
+        }
         was_ready = ready;
     }
 }

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include "cJSON.h"
 #include "esp_app_desc.h"
@@ -17,8 +18,10 @@
 #include "esp_transport_ssl.h"
 #include "esp_transport_tcp.h"
 #include "esp_transport_ws.h"
+#include "mbedtls/sha256.h"
+#include "panel_metrics.h"
 
-#define MAX_MESSAGE_BYTES 16384
+#define MAX_MESSAGE_BYTES 4096
 #define MAX_HTTP_BYTES 4096
 #define IO_TIMEOUT_MS 5000
 
@@ -52,6 +55,8 @@ static int64_t pairing_deadline;
 static int64_t last_received_at;
 static int64_t last_sent_at;
 static panel_client_state_t retry_state = PANEL_CLIENT_OFFLINE;
+static panel_action_result_t last_action_result;
+static bool action_result_pending;
 
 typedef struct {
     char *data;
@@ -128,10 +133,12 @@ static bool save_identity(void) {
 
 static void block_identity(panel_auth_block_t reason) {
     identity->blocked = reason;
+    panel_metrics_clear(true);
     save_identity();
 }
 
 void panel_client_close(void) {
+    if (welcomed) panel_metrics_clear(false);
     if (websocket) {
         esp_transport_close(websocket);
         esp_transport_destroy(websocket);
@@ -147,12 +154,14 @@ void panel_client_close(void) {
     frame_length = frame_received = 0;
     message_started = false;
     welcomed = false;
+    action_result_pending = false;
     session_id[0] = '\0';
 }
 
 void panel_client_init(const panel_network_config_t *network, panel_identity_t *saved_identity,
                        const char *stable_device_id, panel_snapshot_available_cb_t callback) {
     panel_client_close();
+    panel_metrics_clear(true);
     configuration = network;
     identity = saved_identity;
     device_id = stable_device_id;
@@ -378,12 +387,133 @@ static bool send_hello(void) {
     cJSON *capabilities = cJSON_AddObjectToObject(payload, "capabilities");
     cJSON_AddBoolToObject(capabilities, "display", true);
     cJSON_AddBoolToObject(capabilities, "touch", true);
-    cJSON_AddBoolToObject(capabilities, "snapshots", false);
+    cJSON_AddBoolToObject(capabilities, "snapshots", true);
+    cJSON_AddBoolToObject(capabilities, "progressArc", true);
+    cJSON_AddBoolToObject(capabilities, "logicalCpu", true);
+    cJSON *schema_versions = cJSON_AddArrayToObject(capabilities, "schemaVersions");
+    cJSON *catalog_versions = cJSON_AddArrayToObject(capabilities, "catalogVersions");
+    cJSON *widgets = cJSON_AddArrayToObject(capabilities, "widgets");
+    cJSON_AddItemToArray(schema_versions, cJSON_CreateNumber(1));
+    cJSON_AddItemToArray(catalog_versions, cJSON_CreateNumber(1));
+    for (unsigned i = 0; i < PANEL_WIDGET_COUNT; ++i)
+        cJSON_AddItemToArray(widgets, cJSON_CreateString(panel_widget_names[i]));
     cJSON *limits = cJSON_AddObjectToObject(payload, "limits");
     cJSON_AddNumberToObject(limits, "maxMessageBytes", MAX_MESSAGE_BYTES);
-    cJSON_AddNumberToObject(limits, "width", 320);
-    cJSON_AddNumberToObject(limits, "height", 240);
+    cJSON_AddNumberToObject(limits, "width", PANEL_VIEW_WIDTH);
+    cJSON_AddNumberToObject(limits, "height", PANEL_VIEW_HEIGHT);
+    cJSON_AddNumberToObject(limits, "maxSnapshotBytes", PANEL_SNAPSHOT_BYTES);
+    cJSON_AddNumberToObject(limits, "maxPages", PANEL_SNAPSHOT_PAGES);
+    cJSON_AddNumberToObject(limits, "maxWidgets", PANEL_SNAPSHOT_WIDGETS);
+    cJSON_AddNumberToObject(limits, "maxWidgetsPerPage", PANEL_SNAPSHOT_PAGE_WIDGETS);
+    cJSON_AddNumberToObject(limits, "maxStructuralTokens", PANEL_SNAPSHOT_TOKENS);
+    cJSON_AddNumberToObject(limits, "maxLogicalProcessors", PANEL_LOGICAL_PROCESSORS);
     return send_message("hello", payload);
+}
+
+static bool snapshot_reference(const cJSON *payload, panel_snapshot_reference_t *reference) {
+    if (!json_string(payload, "profileId", reference->profile_id, sizeof(reference->profile_id), true) ||
+        !json_string(payload, "snapshotHash", reference->hash, sizeof(reference->hash), false) ||
+        strlen(reference->hash) != 64 || !json_integer(payload, "revision", 1, INT32_MAX, &reference->revision))
+        return false;
+    for (size_t i = 0; i < 64; ++i) if (!isxdigit((unsigned char)reference->hash[i])) return false;
+    return true;
+}
+
+static void add_snapshot_reference(cJSON *payload, const panel_snapshot_reference_t *reference) {
+    cJSON_AddStringToObject(payload, "profileId", reference->profile_id);
+    cJSON_AddNumberToObject(payload, "revision", reference->revision);
+    cJSON_AddStringToObject(payload, "snapshotHash", reference->hash);
+}
+
+bool panel_client_snapshot_report(const panel_snapshot_reference_t *reference, const char *error) {
+    if (!welcomed) return false;
+    cJSON *payload = cJSON_CreateObject();
+    if (!payload) return false;
+    add_snapshot_reference(payload, reference);
+    if (error) cJSON_AddStringToObject(payload, "code", error);
+    return send_message(error ? "snapshot.rejected" : "snapshot.applied", payload);
+}
+
+bool panel_client_send_action(const panel_action_request_t *action) {
+    if (!welcomed) return false;
+    cJSON *payload = cJSON_CreateObject();
+    if (!payload) return false;
+    add_snapshot_reference(payload, &action->reference);
+    cJSON_AddStringToObject(payload, "requestId", action->request_id);
+    cJSON_AddStringToObject(payload, "actionId", action->action_id);
+    return send_message("action.request", payload);
+}
+
+bool panel_client_take_action_result(panel_action_result_t *result) {
+    if (!action_result_pending) return false;
+    *result = last_action_result;
+    action_result_pending = false;
+    return true;
+}
+
+panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_t *reference, const char **error) {
+    *error = "unavailable";
+    if (!welcomed || !identity->panel_id[0] || !identity->token[0]) return NULL;
+    char url[PANEL_SERVER_URL_SIZE + PANEL_ID_SIZE + 32];
+    int length = snprintf(url, sizeof(url), "%s/api/v1/panels/%s/snapshot", configuration->server_url, identity->panel_id);
+    if (length < 0 || (size_t)length >= sizeof(url)) return NULL;
+    const esp_http_client_config_t config = {
+        .url = url, .method = HTTP_METHOD_GET, .timeout_ms = IO_TIMEOUT_MS,
+        .disable_auto_redirect = true, .max_authorization_retries = -1,
+        .buffer_size = 1024, .buffer_size_tx = 1024,
+        .crt_bundle_attach = origin.tls ? esp_crt_bundle_attach : NULL,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) return NULL;
+    char *body = NULL;
+    panel_snapshot_t *snapshot = NULL;
+    char authorization[PANEL_TOKEN_SIZE + 8];
+    snprintf(authorization, sizeof(authorization), "Bearer %s", identity->token);
+    const int64_t deadline = esp_timer_get_time() / 1000 + 15000;
+    if (esp_http_client_set_header(client, "Authorization", authorization) != ESP_OK ||
+        esp_http_client_set_header(client, "Accept", "application/json") != ESP_OK ||
+        esp_http_client_open(client, 0) != ESP_OK) goto done;
+    const int64_t content_length = esp_http_client_fetch_headers(client);
+    int status = esp_http_client_get_status_code(client);
+    if (status == 401 || status == 403) {
+        block_identity(PANEL_AUTH_REVOKED);
+        *error = "revoked";
+        goto done;
+    }
+    if (status != 200 || content_length < 0) goto done;
+    if (content_length > PANEL_SNAPSHOT_BYTES) { *error = "capacity_exceeded"; goto done; }
+    const bool chunked = esp_http_client_is_chunked_response(client);
+    size_t capacity = content_length > 0 ? content_length : PANEL_SNAPSHOT_BYTES;
+    body = malloc(capacity + 1);
+    if (!body) goto done;
+    size_t size = 0;
+    while (!esp_http_client_is_complete_data_received(client) || size == 0) {
+        if (esp_timer_get_time() / 1000 >= deadline) goto done;
+        int received = esp_http_client_read(client, body + size, capacity + (chunked ? 1 : 0) - size);
+        if (received <= 0) break;
+        size += received;
+        if (size > capacity) { *error = "capacity_exceeded"; goto done; }
+        if (!chunked && size == capacity) break;
+    }
+    if (!size || !esp_http_client_is_complete_data_received(client) ||
+        (!chunked && content_length != (int64_t)size)) goto done;
+    esp_http_client_cleanup(client);
+    client = NULL;
+    unsigned char digest[32];
+    if (mbedtls_sha256((const unsigned char *)body, size, digest, 0) != 0) goto done;
+    static const char hex[] = "0123456789abcdef";
+    for (unsigned i = 0; i < sizeof(digest); ++i) {
+        if (tolower((unsigned char)reference->hash[i * 2]) != hex[digest[i] >> 4] ||
+            tolower((unsigned char)reference->hash[i * 2 + 1]) != hex[digest[i] & 15]) {
+            *error = "hash_mismatch";
+            goto done;
+        }
+    }
+    snapshot = panel_snapshot_parse(body, size, reference, error);
+done:
+    if (client) esp_http_client_cleanup(client);
+    free(body);
+    return snapshot;
 }
 
 static bool connect_websocket(int64_t now) {
@@ -448,16 +578,20 @@ static bool handle_message(int64_t now) {
         } else if (valid && strcmp(type, "heartbeat.ack") == 0) {
         } else if (valid && strcmp(type, "snapshot.available") == 0) {
             panel_snapshot_reference_t reference = {0};
-            valid = json_string(payload, "profileId", reference.profile_id, sizeof(reference.profile_id), true) &&
-                json_string(payload, "snapshotHash", reference.hash, sizeof(reference.hash), false) &&
-                strlen(reference.hash) == 64 &&
-                json_integer(payload, "revision", 1, INT32_MAX, &reference.revision);
-            if (valid) {
-                for (size_t i = 0; i < 64; ++i) {
-                    if (!isxdigit((unsigned char)reference.hash[i])) valid = false;
-                }
-            }
+            valid = snapshot_reference(payload, &reference);
             if (valid && snapshot_callback) snapshot_callback(&reference);
+        } else if (valid && strcmp(type, "metrics.update") == 0) {
+            if (message_length <= 4096) panel_metrics_receive(payload, now);
+        } else if (valid && strcmp(type, "action.result") == 0) {
+            panel_action_result_t result = {0};
+            const cJSON *execution = cJSON_GetObjectItemCaseSensitive(payload, "execution");
+            if (snapshot_reference(payload, &result.reference) &&
+                json_string(payload, "requestId", result.request_id, sizeof(result.request_id), true) &&
+                json_string(payload, "actionId", result.action_id, sizeof(result.action_id), true) &&
+                json_string(execution, "status", result.status, sizeof(result.status), true)) {
+                last_action_result = result;
+                action_result_pending = true;
+            }
         } else if (valid && strcmp(type, "error") == 0) {
             char code[40];
             valid = json_string(payload, "code", code, sizeof(code), true);

@@ -1,0 +1,18 @@
+{
+  "origin": "nexapanel-server/contracts/v1",
+  "contractVersion": "1.0.0",
+  "protocolVersion": 1,
+  "schemaVersion": 1,
+  "catalogVersion": 1,
+  "algorithm": "sha256",
+  "files": {
+    "nexapanel.schema.json": "34680841a03f80524f1b228ca361c523cb21254e42be9ddb533016d5ce9472f4",
+    "catalog.json": "33f244645b35ad88caf92ca7b396ed77a92a47715103c45e539529142bccf88d",
+    ".gitattributes": "a79691a93b46e49ce460c26ef22afcc03d6eca1e63bf2edbc20e96159510f6c9"
+  },
+  "serverFiles": {
+    "openapi.json": "423feb629667726900bfe769d0c3a56e4d8f5b210f9ec540cf0fef912a5a2302",
+    "examples.json": "f388df84f6fe4831c1ef954830592b2ae0b11d0a474260fea7f7838242b6a9de",
+    "constraints.mjs": "bb8bada929ff1b2624057c24ca1aab132bb77a1c009ee4dcfb045f57eefb2ab3"
+  }
+}

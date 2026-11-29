@@ -1,0 +1,283 @@
+{
+  "contractVersion": "1.0.0",
+  "protocolVersion": 1,
+  "schemaVersion": 1,
+  "catalogVersion": 1,
+  "limits": {
+    "snapshotBytes": 32768,
+    "pages": 16,
+    "widgetsTotal": 64,
+    "widgetsPerPage": 12,
+    "structuralTokens": 2048,
+    "fieldUtf8Bytes": 96,
+    "depth": 8,
+    "wsMessageBytes": 16384,
+    "metricsMessageBytes": 4096,
+    "commandMessageBytes": 2048,
+    "metricValues": 32,
+    "logicalBatchItems": 32,
+    "logicalProcessors": 256,
+    "pairingExpiresSeconds": 600,
+    "heartBeatIntervalMs": 15000,
+    "offlineTimeoutMs": 45000,
+    "metricsTtlMs": 20000,
+    "actionRetentionMs": 86400000
+  },
+  "theme": {
+    "id": "nexa-dark",
+    "colors": {
+      "background": "#101923",
+      "surface": "#1B2A39",
+      "pressed": "#2A4359",
+      "text": "#F0F6FC",
+      "muted": "#A8BBCD",
+      "accent": "#55C2E6",
+      "warning": "#F8C46C",
+      "success": "#64DF9A",
+      "error": "#FF8790",
+      "disabled": "#8A9AA9"
+    }
+  },
+  "viewport": {
+    "width": 320,
+    "height": 240,
+    "headerHeight": 24,
+    "contentHeight": 176,
+    "navigationHeight": 40
+  },
+  "widgets": {
+    "text": "TextWidget",
+    "metric": "MetricWidget",
+    "progress": "ProgressWidget",
+    "button": "ButtonWidget",
+    "status": "StatusWidget",
+    "media": "MediaWidget",
+    "clock": "ClockWidget",
+    "core_strip": "CoreStripWidget"
+  },
+  "progressVariants": [
+    "bar",
+    "arc"
+  ],
+  "fonts": [
+    "small",
+    "regular",
+    "large"
+  ],
+  "icons": [
+    "home",
+    "light",
+    "power",
+    "play",
+    "pause",
+    "next",
+    "previous",
+    "volume",
+    "mute",
+    "settings",
+    "clock",
+    "computer",
+    "link"
+  ],
+  "metrics": {
+    "cpu.total.percent": {
+      "type": "number",
+      "unit": "%",
+      "scope": "system"
+    },
+    "cpu.logical.load": {
+      "type": "logical_load",
+      "unit": "%",
+      "scope": "system",
+      "capability": "logicalCpu"
+    },
+    "memory.used.percent": {
+      "type": "number",
+      "unit": "%",
+      "scope": "system"
+    },
+    "memory.used.bytes": {
+      "type": "number",
+      "unit": "B",
+      "scope": "system"
+    },
+    "memory.total.bytes": {
+      "type": "number",
+      "unit": "B",
+      "scope": "system"
+    },
+    "disk.used.bytes": {
+      "type": "number",
+      "unit": "B",
+      "scope": "volume",
+      "hardwareId": true
+    },
+    "disk.total.bytes": {
+      "type": "number",
+      "unit": "B",
+      "scope": "volume",
+      "hardwareId": true
+    },
+    "gpu.total.percent": {
+      "type": "number",
+      "unit": "%",
+      "scope": "gpu_adapter",
+      "capability": "gpu",
+      "hardwareId": true
+    },
+    "cpu.package.temperature.celsius": {
+      "type": "number",
+      "unit": "°C",
+      "scope": "cpu_package",
+      "capability": "temperature",
+      "hardwareId": true,
+      "sensorId": true
+    },
+    "gpu.temperature.celsius": {
+      "type": "number",
+      "unit": "°C",
+      "scope": "gpu_adapter",
+      "capability": "temperature",
+      "hardwareId": true,
+      "sensorId": true
+    },
+    "cpu.package.power.watts": {
+      "type": "number",
+      "unit": "W",
+      "scope": "cpu_package",
+      "capability": "power",
+      "hardwareId": true,
+      "sensorId": true
+    },
+    "gpu.board.power.watts": {
+      "type": "number",
+      "unit": "W",
+      "scope": "gpu_board",
+      "capability": "power",
+      "hardwareId": true,
+      "sensorId": true
+    },
+    "system.input.power.watts": {
+      "type": "number",
+      "unit": "W",
+      "scope": "system_input",
+      "capability": "power",
+      "hardwareId": true,
+      "sensorId": true
+    },
+    "media.title": {
+      "type": "text",
+      "unit": "text",
+      "scope": "media_session"
+    },
+    "media.playing": {
+      "type": "boolean",
+      "unit": "bool",
+      "scope": "media_session"
+    },
+    "audio.volume.percent": {
+      "type": "number",
+      "unit": "%",
+      "scope": "system"
+    },
+    "audio.mute": {
+      "type": "boolean",
+      "unit": "bool",
+      "scope": "system"
+    }
+  },
+  "commands": [
+    "media.playPause",
+    "media.next",
+    "media.previous",
+    "audio.setVolume",
+    "audio.setMute"
+  ],
+  "errors": [
+    "invalid_input",
+    "unauthorized",
+    "forbidden",
+    "csrf_invalid",
+    "revoked",
+    "protocol_incompatible",
+    "schema_incompatible",
+    "catalog_incompatible",
+    "capacity_exceeded",
+    "not_found",
+    "conflict",
+    "edit_conflict",
+    "pairing_expired",
+    "pairing_rejected",
+    "pairing_not_approved",
+    "pairing_consumed",
+    "stale_revision",
+    "expired",
+    "rate_limited",
+    "unavailable",
+    "invalid_snapshot",
+    "hash_mismatch",
+    "internal_error"
+  ],
+  "messages": {
+    "hello": {
+      "payload": "Hello",
+      "direction": "device"
+    },
+    "welcome": {
+      "payload": "Welcome",
+      "direction": "server"
+    },
+    "heartbeat": {
+      "payload": "Heartbeat",
+      "direction": "both"
+    },
+    "heartbeat.ack": {
+      "payload": "Heartbeat",
+      "direction": "both"
+    },
+    "snapshot.available": {
+      "payload": "SnapshotRef",
+      "direction": "server_to_panel"
+    },
+    "snapshot.applied": {
+      "payload": "SnapshotRef",
+      "direction": "panel_to_server"
+    },
+    "snapshot.rejected": {
+      "payload": "SnapshotRejected",
+      "direction": "panel_to_server"
+    },
+    "metrics.update": {
+      "payload": "MetricsUpdate",
+      "direction": "agent_or_server"
+    },
+    "capabilities.update": {
+      "payload": "Capabilities",
+      "direction": "agent_to_server"
+    },
+    "action.request": {
+      "payload": "ActionRequest",
+      "direction": "panel_to_server"
+    },
+    "action.confirm": {
+      "payload": "ActionConfirm",
+      "direction": "panel_to_server"
+    },
+    "action.result": {
+      "payload": "ActionResult",
+      "direction": "server_to_panel"
+    },
+    "command.execute": {
+      "payload": "CommandExecute",
+      "direction": "server_to_agent"
+    },
+    "command.result": {
+      "payload": "CommandResult",
+      "direction": "agent_to_server"
+    },
+    "error": {
+      "payload": "WireError",
+      "direction": "both"
+    }
+  }
+}

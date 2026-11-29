@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "panel_settings.h"
+#include "panel_snapshot.h"
 
 typedef enum {
     PANEL_CLIENT_OFFLINE,
@@ -20,10 +21,15 @@ typedef enum {
 } panel_client_state_t;
 
 typedef struct {
-    char profile_id[PANEL_ID_SIZE];
-    char hash[65];
-    uint32_t revision;
-} panel_snapshot_reference_t;
+    panel_snapshot_reference_t reference;
+    char request_id[33], action_id[PANEL_ID_SIZE];
+    uint32_t generation;
+} panel_action_request_t;
+
+typedef struct {
+    panel_snapshot_reference_t reference;
+    char request_id[33], action_id[PANEL_ID_SIZE], status[40];
+} panel_action_result_t;
 
 typedef void (*panel_snapshot_available_cb_t)(const panel_snapshot_reference_t *reference);
 
@@ -32,3 +38,7 @@ void panel_client_init(const panel_network_config_t *network, panel_identity_t *
 void panel_client_close(void);
 panel_client_state_t panel_client_step(bool wifi_ready, int64_t now_ms);
 void panel_client_random_hex(char *destination, size_t bytes);
+panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_t *reference, const char **error);
+bool panel_client_snapshot_report(const panel_snapshot_reference_t *reference, const char *error);
+bool panel_client_send_action(const panel_action_request_t *request);
+bool panel_client_take_action_result(panel_action_result_t *result);
