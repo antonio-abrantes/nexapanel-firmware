@@ -178,25 +178,29 @@ static void read_metric(const char *source, const char *key, const char *hardwar
     const size_t first = clock ? METRIC_SLOTS : 0;
     const size_t end = clock ? TOTAL_SLOTS : METRIC_SLOTS;
     portENTER_CRITICAL(&lock);
-    const metric_t *match = NULL;
+    const metric_t *matches[PANEL_DATA_FRESH + 1] = {0};
+    bool ambiguous[PANEL_DATA_FRESH + 1] = {0};
     for (size_t i = first; i < end; ++i) {
         const metric_t *candidate = slots[i];
         if (!candidate || strcmp(candidate->source, source) || strcmp(candidate->key, key) ||
             (*hardware && strcmp(candidate->hardware, hardware)) || (*sensor && strcmp(candidate->sensor, sensor))) continue;
-        if (match) {
-            match = NULL;
-            break;
-        }
-        match = candidate;
+        panel_quality_t quality = candidate->value.quality;
+        if (quality == PANEL_DATA_FRESH && now >= candidate->expires) quality = PANEL_DATA_STALE;
+        if (matches[quality]) ambiguous[quality] = true;
+        matches[quality] = candidate;
     }
-    if (match) {
+    for (int quality = PANEL_DATA_FRESH; quality >= PANEL_DATA_MISSING; --quality) {
+        const metric_t *match = matches[quality];
+        if (!match) continue;
+        if (ambiguous[quality]) break;
         *value = match->value;
-        if (value->quality == PANEL_DATA_FRESH && now >= match->expires) value->quality = PANEL_DATA_STALE;
+        value->quality = (panel_quality_t)quality;
         if (value->kind == PANEL_VALUE_LOGICAL) {
             memset(value->value.logical, LOGICAL_MISSING, sizeof(value->value.logical));
             for (size_t index = 0; index < count && offset + index < match->total; ++index)
                 value->value.logical[index] = match->logical[offset + index];
         }
+        break;
     }
     portEXIT_CRITICAL(&lock);
 }

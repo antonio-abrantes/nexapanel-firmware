@@ -577,7 +577,8 @@ static void update_progress(widget_view_t *item, const panel_value_t *sample, co
         update_label(item->secondary, item->secondary_text, sizeof(item->secondary_text), text);
         paint_label(item->secondary, rgb);
     }
-    paint_label(item->primary, color(w->foreground, valid ? rgb : PANEL_THEME_DISABLED));
+    paint_label(item->primary, color(w->foreground, valid ? rgb :
+        sample->quality == PANEL_DATA_STALE ? PANEL_THEME_GOLD : PANEL_THEME_DISABLED));
     lv_color_t tint = lv_color_hex(rgb);
     if (w->arc) {
         if (!lv_color_eq(lv_obj_get_style_arc_color(item->indicator, LV_PART_INDICATOR), tint))

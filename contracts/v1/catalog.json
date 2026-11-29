@@ -15,6 +15,7 @@
     "metricsMessageBytes": 4096,
     "commandMessageBytes": 2048,
     "metricValues": 32,
+    "panelMetricBindings": 24,
     "logicalBatchItems": 32,
     "logicalProcessors": 256,
     "pairingExpiresSeconds": 600,

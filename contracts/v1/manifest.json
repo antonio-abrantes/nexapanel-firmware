@@ -7,13 +7,13 @@
   "algorithm": "sha256",
   "files": {
     "nexapanel.schema.json": "0ad8fdef21634d05cdd5d19be69ad69eabb0b388ef959130b676b70db7e91e7b",
-    "catalog.json": "33f244645b35ad88caf92ca7b396ed77a92a47715103c45e539529142bccf88d",
+    "catalog.json": "e3a581e7da1bafd56515795ac2f6a11a255db603c4b2857fc746af6dc221a7d1",
     ".gitattributes": "a79691a93b46e49ce460c26ef22afcc03d6eca1e63bf2edbc20e96159510f6c9"
   },
   "serverFiles": {
-    "openapi.json": "73ea29c154bf4b0271623ae38deaee2835c6cec40786e7cb9591cf4ae314e445",
+    "openapi.json": "a0432eaecdabf64950fa6dc3cdd472323e1f629c92251ca5d3c14897accfe816",
     "examples.json": "f388df84f6fe4831c1ef954830592b2ae0b11d0a474260fea7f7838242b6a9de",
     "constraints.mjs": "b0dd7b85bc605d682adc51d0e9f3221829e3610831bbd2c8b160eca1c69cf6e7",
-    "layout.mjs": "b82d4d1ea8207e42148347ee38092452ed996e89341ee0cc1495f7b4bc2f3fd1"
+    "layout.mjs": "92c843946a2956b2aac299b5ae62db07e9f9450382f7b55e6bea522cd8fb7648"
   }
 }
