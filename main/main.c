@@ -64,7 +64,10 @@ static panel_snapshot_t *local_snapshot, *current_snapshot;
 static int pending_page = -1;
 static int64_t last_view_refresh_ms, action_deadline;
 static panel_action_request_t current_action;
-static uint8_t action_page;
+static uint16_t action_widget;
+static bool action_confirmation_pending;
+static lv_obj_t *action_overlay;
+static char action_label[PANEL_TEXT_BYTES + 1];
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
 static lv_obj_t *diagnostic_coordinates;
 static lv_obj_t *diagnostic_event;
@@ -193,8 +196,27 @@ static panel_snapshot_t *page_source(panel_snapshot_t *snapshot, int *index) {
     return snapshot;
 }
 
+static void open_action_dialog(bool confirm);
+
+static void close_action_dialog(void) {
+    if (action_overlay) lv_obj_delete(action_overlay);
+    action_overlay = NULL;
+    action_confirmation_pending = false;
+}
+
+static void send_current_action(void) {
+    close_action_dialog();
+    if (panel_connectivity_send_action(&current_action)) {
+        action_deadline = now_ms() + 35000;
+        panel_view_action_feedback(action_widget, "Aguardando");
+    } else {
+        action_deadline = 0;
+        panel_view_action_feedback(action_widget, "Indisponível");
+    }
+}
+
 static void widget_clicked(const panel_widget_t *widget) {
-    if (!current_snapshot || touch_swiping || touch_cancelled || setup_overlay) return;
+    if (!current_snapshot || touch_swiping || touch_cancelled || setup_overlay || action_overlay) return;
     int index = page_index;
     const panel_snapshot_t *snapshot = page_source(current_snapshot, &index);
     if (!snapshot) return;
@@ -204,22 +226,24 @@ static void widget_clicked(const panel_widget_t *widget) {
         if (target >= 0) pending_page = target + (snapshot == local_snapshot ? 0 : built_in_count(current_snapshot));
         return;
     }
-    if (!widget->action) return;
-    const char *action = panel_snapshot_text(snapshot, widget->action);
-    if (action_deadline) return;
-    panel_action_request_t request = {
+    if (!widget->action || action_deadline) return;
+    if (snapshot == local_snapshot || network_status.state != PANEL_NETWORK_CONNECTED) {
+        panel_view_action_feedback(widget->id, "Indisponível");
+        return;
+    }
+    current_action = (panel_action_request_t){
         .reference = snapshot->reference,
         .generation = snapshot->generation,
     };
-    panel_client_random_hex(request.request_id, 16);
-    snprintf(request.action_id, sizeof(request.action_id), "%s", action);
-    if (snapshot == local_snapshot || !panel_connectivity_send_action(&request)) {
-        panel_view_action_feedback(action, "Indisponível");
+    panel_client_random_hex(current_action.request_id, 16);
+    snprintf(current_action.action_id, sizeof(current_action.action_id), "%s", panel_snapshot_text(snapshot, widget->action));
+    snprintf(action_label, sizeof(action_label), "%s", panel_snapshot_text(snapshot, widget->text));
+    action_widget = widget->id;
+    if (widget->action_switch) {
+        action_deadline = last_interaction_ms + 15000;
+        open_action_dialog(false);
     } else {
-        current_action = request;
-        action_page = page_index;
-        action_deadline = now_ms() + 15000;
-        panel_view_action_feedback(action, "Aguardando…");
+        send_current_action();
     }
 }
 
@@ -236,6 +260,9 @@ static void show_mode(void) {
 }
 
 static void update_page_state(panel_snapshot_t *snapshot, uint8_t index) {
+    if (action_overlay) action_deadline = 0;
+    close_action_dialog();
+    action_widget = 0;
     current_snapshot = snapshot;
     page_index = index;
     int local_index = index;
@@ -303,12 +330,72 @@ static lv_obj_t *button_at(lv_obj_t *parent, const char *text, int x, int y, int
     lv_obj_set_style_bg_color(btn, pressed, LV_STATE_PRESSED);
     lv_obj_set_style_text_color(btn, lv_color_hex(filled ? PANEL_THEME_INK : accent), 0);
     lv_obj_set_style_text_color(btn, lv_color_hex(PANEL_THEME_DISABLED), LV_STATE_DISABLED);
-    lv_obj_add_event_cb(btn, callback, LV_EVENT_CLICKED, NULL);
+    if (callback) lv_obj_add_event_cb(btn, callback, LV_EVENT_CLICKED, NULL);
     lv_obj_t *label = lv_label_create(btn);
     lv_label_set_text(label, text);
     lv_obj_center(label);
     if (label_out) *label_out = label;
     return btn;
+}
+
+static void cancel_action_cb(lv_event_t *event) {
+    if (touch_swiping || touch_cancelled) return;
+    close_action_dialog();
+    action_deadline = 0;
+    last_interaction_ms = now_ms();
+    panel_view_action_feedback(action_widget, "");
+}
+
+static void submit_action_cb(lv_event_t *event) {
+    if (touch_swiping || touch_cancelled || now_ms() >= action_deadline) return;
+    last_interaction_ms = now_ms();
+    if (!action_confirmation_pending)
+        current_action.target = (panel_action_target_t)(uintptr_t)lv_event_get_user_data(event);
+    send_current_action();
+}
+
+static void open_action_dialog(bool confirm) {
+    close_action_dialog();
+    action_confirmation_pending = confirm;
+    action_overlay = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(action_overlay);
+    lv_obj_set_size(action_overlay, LCD_W, LCD_H);
+    lv_obj_set_style_bg_color(action_overlay, lv_color_hex(PANEL_THEME_INK), 0);
+    lv_obj_set_style_bg_opa(action_overlay, LV_OPA_80, 0);
+    lv_obj_remove_flag(action_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(action_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *card = lv_obj_create(action_overlay);
+    lv_obj_remove_style_all(card);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(card, 288, 142);
+    lv_obj_center(card);
+    panel_theme_card(card, lv_color_hex(PANEL_THEME_CHROME), lv_color_hex(PANEL_THEME_BORDER));
+    lv_obj_set_style_text_font(card, &panel_font_14, 0);
+    lv_obj_set_style_text_color(card, lv_color_hex(PANEL_THEME_TEXT), 0);
+
+    const char *title = !confirm ? "Escolha a operação" :
+        current_action.target == PANEL_ACTION_ON ? "Confirmar ligação" :
+        current_action.target == PANEL_ACTION_OFF ? "Confirmar desligamento" : "Confirmar ação";
+    lv_obj_t *heading = lv_label_create(card);
+    lv_obj_set_pos(heading, 12, 14);
+    lv_obj_set_style_text_color(heading, lv_color_hex(PANEL_THEME_CYAN), 0);
+    lv_label_set_text(heading, title);
+    lv_obj_t *caption = lv_label_create(card);
+    lv_obj_set_pos(caption, 12, 45);
+    lv_obj_set_width(caption, 264);
+    lv_label_set_long_mode(caption, LV_LABEL_LONG_DOT);
+    lv_label_set_text(caption, action_label);
+    if (confirm) {
+        button_at(card, "Cancelar", 12, 90, 126, PANEL_THEME_MUTED, false, cancel_action_cb, NULL);
+        button_at(card, "Confirmar", 150, 90, 126, PANEL_THEME_MINT, true, submit_action_cb, NULL);
+    } else {
+        button_at(card, "Cancelar", 12, 90, 84, PANEL_THEME_MUTED, false, cancel_action_cb, NULL);
+        lv_obj_t *off = button_at(card, "Desligar", 102, 90, 84, PANEL_THEME_CORAL, false, NULL, NULL);
+        lv_obj_t *on = button_at(card, "Ligar", 192, 90, 84, PANEL_THEME_MINT, true, NULL, NULL);
+        lv_obj_add_event_cb(off, submit_action_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)PANEL_ACTION_OFF);
+        lv_obj_add_event_cb(on, submit_action_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)PANEL_ACTION_ON);
+    }
+    pending_swipe = 0;
 }
 
 static void network_button_cb(lv_event_t *event) {
@@ -404,6 +491,10 @@ static void update_network_ui(void) {
         else lv_obj_remove_flag(network_slash, LV_OBJ_FLAG_HIDDEN);
     }
     if (network_status.setup_active && !setup_overlay) {
+        if (action_overlay) {
+            close_action_dialog();
+            action_deadline = 0;
+        }
         setup_overlay = lv_obj_create(lv_screen_active());
         lv_obj_remove_style_all(setup_overlay);
         lv_obj_set_size(setup_overlay, LCD_W, LCD_H);
@@ -492,12 +583,12 @@ static void update_snapshot(void) {
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
 
-static const char *action_feedback(const char *status) {
+static const char *action_feedback(const char *status, const char *code) {
+    if (!strcmp(code, "stale_revision")) return "Config. alterada";
     if (!strcmp(status, "confirmed_by_destination")) return "Confirmado";
     if (!strcmp(status, "accepted")) return "Aceito";
     if (!strcmp(status, "executing")) return "Executando…";
     if (!strcmp(status, "partial")) return "Parcial";
-    if (!strcmp(status, "confirmation_required")) return "Confirmação necessária";
     if (!strcmp(status, "expired")) return "Expirado";
     if (!strcmp(status, "uncertain")) return "Sem confirmação";
     if (!strcmp(status, "failed")) return "Falha";
@@ -510,16 +601,26 @@ static void update_action(int64_t now, bool online) {
     if (!action_deadline) return;
     const char *feedback = NULL;
     bool terminal = true;
-    if (available && !strcmp(result.request_id, current_action.request_id) &&
+    if (!online || now >= action_deadline) {
+        feedback = action_overlay ? "Expirado" : "Sem confirmação";
+    } else if (available && !strcmp(result.request_id, current_action.request_id) &&
         !strcmp(result.action_id, current_action.action_id) &&
         panel_snapshot_same(&result.reference, &current_action.reference)) {
-        feedback = action_feedback(result.status);
-        terminal = strcmp(result.status, "accepted") && strcmp(result.status, "executing");
+        if (!strcmp(result.status, "confirmation_required") && action_widget) {
+            snprintf(current_action.confirmation_id, sizeof(current_action.confirmation_id), "%s", result.confirmation_id);
+            action_deadline = now + 12000;
+            open_action_dialog(true);
+            return;
+        }
+        feedback = action_feedback(result.status, result.code);
+        terminal = strcmp(result.status, "executing") != 0;
     }
-    else if (!online || now >= action_deadline) feedback = "Sem confirmação";
     if (feedback) {
-        if (page_index == action_page) panel_view_action_feedback(current_action.action_id, feedback);
-        if (terminal) action_deadline = 0;
+        if (action_widget) panel_view_action_feedback(action_widget, feedback);
+        if (terminal) {
+            action_deadline = 0;
+            close_action_dialog();
+        }
     }
 }
 
@@ -541,7 +642,7 @@ static void tick_pages(void) {
     panel_nav_mode_t mode = local ? (autorotate ? PANEL_NAV_HYBRID : PANEL_NAV_MANUAL) : current_snapshot->navigation;
     uint32_t interval = local ? auto_interval_ms : current_snapshot->interval_ms;
     uint32_t idle = local ? idle_resume_ms : current_snapshot->idle_ms;
-    if (!touch_prev && mode != PANEL_NAV_MANUAL && now - last_auto_ms >= interval &&
+    if (!touch_prev && !action_overlay && mode != PANEL_NAV_MANUAL && now - last_auto_ms >= interval &&
         (mode == PANEL_NAV_AUTOMATIC || now - last_interaction_ms >= idle)) set_page(1);
 }
 
@@ -748,7 +849,7 @@ void app_main(void) {
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
             lv_label_set_text_fmt(diagnostic_event, "Swipe para %s", direction > 0 ? "esquerda" : "direita");
 #else
-            if (!setup_overlay) set_page(direction);
+            if (!setup_overlay && !action_overlay) set_page(direction);
 #endif
         }
 #ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS

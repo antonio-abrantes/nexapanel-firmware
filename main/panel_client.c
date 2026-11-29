@@ -388,6 +388,7 @@ static bool send_hello(void) {
     cJSON_AddBoolToObject(capabilities, "touch", true);
     cJSON_AddBoolToObject(capabilities, "snapshots", true);
     cJSON_AddBoolToObject(capabilities, "layoutModes", true);
+    cJSON_AddBoolToObject(capabilities, "actionSwitches", true);
     cJSON_AddBoolToObject(capabilities, "progressArc", true);
     cJSON_AddBoolToObject(capabilities, "logicalCpu", true);
     cJSON *schema_versions = cJSON_AddArrayToObject(capabilities, "schemaVersions");
@@ -441,6 +442,12 @@ bool panel_client_send_action(const panel_action_request_t *action) {
     add_snapshot_reference(payload, &action->reference);
     cJSON_AddStringToObject(payload, "requestId", action->request_id);
     cJSON_AddStringToObject(payload, "actionId", action->action_id);
+    if (action->target != PANEL_ACTION_ONCE)
+        cJSON_AddStringToObject(payload, "targetState", action->target == PANEL_ACTION_ON ? "on" : "off");
+    if (action->confirmation_id[0]) {
+        cJSON_AddStringToObject(payload, "confirmationId", action->confirmation_id);
+        return send_message("action.confirm", payload);
+    }
     return send_message("action.request", payload);
 }
 
@@ -590,7 +597,10 @@ static bool handle_message(int64_t now) {
             if (snapshot_reference(payload, &result.reference) &&
                 json_string(payload, "requestId", result.request_id, sizeof(result.request_id), true) &&
                 json_string(payload, "actionId", result.action_id, sizeof(result.action_id), true) &&
-                json_string(execution, "status", result.status, sizeof(result.status), true)) {
+                json_string(execution, "status", result.status, sizeof(result.status), true) &&
+                (strcmp(result.status, "confirmation_required") ||
+                 json_string(payload, "confirmationId", result.confirmation_id, sizeof(result.confirmation_id), true))) {
+                json_string(execution, "code", result.code, sizeof(result.code), true);
                 last_action_result = result;
                 action_result_pending = true;
             }

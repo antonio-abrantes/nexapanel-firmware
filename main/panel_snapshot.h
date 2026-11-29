@@ -41,7 +41,7 @@ typedef struct {
     uint16_t id, text, unit, target, action, x, y, width, height;
     panel_binding_t binding;
     uint8_t kind, font, align, decimals, icon, offset, count;
-    bool arc, clock_12h, clock_date;
+    bool arc, clock_12h, clock_date, action_switch;
 } panel_widget_t;
 
 typedef struct {

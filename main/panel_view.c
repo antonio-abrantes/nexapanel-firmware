@@ -604,13 +604,16 @@ static void refresh_item(page_view_t *page, widget_view_t *item, int64_t now, bo
     const char *caption = panel_snapshot_text(s, w->text);
     if (w->kind == PANEL_WIDGET_BUTTON) {
         const char *icon = symbol(w->icon);
-        const char *feedback = item->feedback[0] ? item->feedback :
-            (w->target || (w->action && online) ? "" : "Indisponível");
+        const char *feedback = (w->action && !online) || (!w->action && !w->target) ?
+            "Indisponível" : item->feedback;
         const char *observed = "";
         if (w->binding.source) {
             panel_value_t sample;
             panel_metrics_read(s, w, now, &sample);
-            if (sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_FLAG)
+            if (w->action_switch)
+                observed = online && sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_FLAG ?
+                    (sample.value.flag ? "Ligado" : "Desligado") : "Estado incerto";
+            else if (sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_FLAG)
                 observed = sample.value.flag ? "Ativo" : "Inativo";
             else if (sample.quality == PANEL_DATA_STALE) observed = "Desatualizado";
             else observed = "Sem estado";
@@ -664,11 +667,11 @@ void panel_view_refresh(int64_t now, bool clock_ready, bool online) {
     for (uint8_t i = 0; i < visible->count; ++i) refresh_item(visible, &visible->items[i], now, clock_ready, online);
 }
 
-void panel_view_action_feedback(const char *action, const char *feedback) {
+void panel_view_action_feedback(uint16_t widget_id, const char *feedback) {
     if (!visible) return;
     for (uint8_t i = 0; i < visible->count; ++i) {
         widget_view_t *item = &visible->items[i];
-        if (item->model->action && !strcmp(panel_snapshot_text(visible->snapshot, item->model->action), action))
+        if (item->model->action && item->model->id == widget_id)
             snprintf(item->feedback, sizeof(item->feedback), "%s", feedback);
     }
 }

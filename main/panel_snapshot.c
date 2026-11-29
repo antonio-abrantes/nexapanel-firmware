@@ -358,12 +358,15 @@ static bool widget_props(json_t *j, panel_snapshot_t *s, const token_t *p, panel
             w->align = value ? (uint8_t)index : 0;
             return true;
         case PANEL_WIDGET_BUTTON:
-            if (!shape(j, p, "label|icon|targetPageId") ||
+            if (!shape(j, p, "label|icon|targetPageId|actionSwitch") ||
                 !pool_text(j, s, field(j, p, "label"), 1, PANEL_TEXT_BYTES, false, false, &w->text) ||
                 !optional_text(j, s, p, "targetPageId", 64, true, &w->target) || (w->action && w->target)) return false;
             value = field(j, p, "icon");
             if (value && (index = choice(j, value, icon_names, COUNT(icon_names))) < 0) return false;
             w->icon = value ? (uint8_t)(index + 1) : 0;
+            value = field(j, p, "actionSwitch");
+            if (value && (!w->action || !w->binding.source || type(j, value) != 't')) return false;
+            w->action_switch = value != NULL;
             return true;
         case PANEL_WIDGET_CLOCK:
             if (!shape(j, p, "format|showDate")) return false;

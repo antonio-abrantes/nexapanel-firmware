@@ -627,6 +627,9 @@
         },
         "targetPageId": {
           "$ref": "#/$defs/Id"
+        },
+        "actionSwitch": {
+          "const": true
         }
       },
       "required": [
@@ -1243,6 +1246,9 @@
         },
         "layoutModes": {
           "type": "boolean"
+        },
+        "actionSwitches": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -1767,6 +1773,9 @@
         },
         "snapshotHash": {
           "$ref": "#/$defs/SHA256"
+        },
+        "targetState": {
+          "$ref": "#/$defs/SwitchTarget"
         }
       },
       "required": [
@@ -1798,6 +1807,9 @@
         },
         "confirmationId": {
           "$ref": "#/$defs/Id"
+        },
+        "targetState": {
+          "$ref": "#/$defs/SwitchTarget"
         }
       },
       "required": [
@@ -1851,6 +1863,9 @@
         },
         "destinationReference": {
           "$ref": "#/$defs/Id"
+        },
+        "observedState": {
+          "$ref": "#/$defs/SwitchTarget"
         }
       },
       "required": [
@@ -1905,6 +1920,9 @@
         },
         "confirmationId": {
           "$ref": "#/$defs/Id"
+        },
+        "targetState": {
+          "$ref": "#/$defs/SwitchTarget"
         }
       },
       "required": [
@@ -2945,6 +2963,12 @@
         }
       ],
       "x-maxUtf8Bytes": 16384
+    },
+    "SwitchTarget": {
+      "enum": [
+        "on",
+        "off"
+      ]
     }
   }
 }

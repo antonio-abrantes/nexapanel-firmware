@@ -6,12 +6,12 @@
   "catalogVersion": 1,
   "algorithm": "sha256",
   "files": {
-    "nexapanel.schema.json": "0ad8fdef21634d05cdd5d19be69ad69eabb0b388ef959130b676b70db7e91e7b",
+    "nexapanel.schema.json": "7f077cb93e2e3aaa7530b9c542892601982092e19f92c40824992ad4ed93a5ff",
     "catalog.json": "e3a581e7da1bafd56515795ac2f6a11a255db603c4b2857fc746af6dc221a7d1",
     ".gitattributes": "a79691a93b46e49ce460c26ef22afcc03d6eca1e63bf2edbc20e96159510f6c9"
   },
   "serverFiles": {
-    "openapi.json": "a0432eaecdabf64950fa6dc3cdd472323e1f629c92251ca5d3c14897accfe816",
+    "openapi.json": "640eb96cf3db9cfccca5b717d2b79ce65b80cb14201578854caac86b2fa9ac87",
     "examples.json": "f388df84f6fe4831c1ef954830592b2ae0b11d0a474260fea7f7838242b6a9de",
     "constraints.mjs": "b0dd7b85bc605d682adc51d0e9f3221829e3610831bbd2c8b160eca1c69cf6e7",
     "layout.mjs": "92c843946a2956b2aac299b5ae62db07e9f9450382f7b55e6bea522cd8fb7648"

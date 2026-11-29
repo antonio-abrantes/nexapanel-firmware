@@ -20,15 +20,18 @@ typedef enum {
     PANEL_CLIENT_PROTOCOL_ERROR
 } panel_client_state_t;
 
+typedef enum { PANEL_ACTION_ONCE, PANEL_ACTION_ON, PANEL_ACTION_OFF } panel_action_target_t;
+
 typedef struct {
     panel_snapshot_reference_t reference;
-    char request_id[33], action_id[PANEL_ID_SIZE];
+    char request_id[33], action_id[PANEL_ID_SIZE], confirmation_id[PANEL_ID_SIZE];
     uint32_t generation;
+    panel_action_target_t target;
 } panel_action_request_t;
 
 typedef struct {
     panel_snapshot_reference_t reference;
-    char request_id[33], action_id[PANEL_ID_SIZE], status[40];
+    char request_id[33], action_id[PANEL_ID_SIZE], confirmation_id[PANEL_ID_SIZE], status[40], code[40];
 } panel_action_result_t;
 
 typedef void (*panel_snapshot_available_cb_t)(const panel_snapshot_reference_t *reference);
