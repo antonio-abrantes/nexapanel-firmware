@@ -1,0 +1,42 @@
+#pragma once
+
+#include "panel_client.h"
+
+typedef enum {
+    PANEL_NETWORK_UNCONFIGURED,
+    PANEL_NETWORK_SETUP,
+    PANEL_NETWORK_WIFI_CONNECTING,
+    PANEL_NETWORK_WIFI_OFFLINE,
+    PANEL_NETWORK_OFFLINE,
+    PANEL_NETWORK_CLOCK_WAIT,
+    PANEL_NETWORK_PAIRING,
+    PANEL_NETWORK_SERVER_CONNECTING,
+    PANEL_NETWORK_CONNECTED,
+    PANEL_NETWORK_REVOKED,
+    PANEL_NETWORK_PAIRING_EXPIRED,
+    PANEL_NETWORK_PAIRING_REJECTED,
+    PANEL_NETWORK_EXCHANGE_LOST,
+    PANEL_NETWORK_STORAGE_ERROR,
+    PANEL_NETWORK_PROTOCOL_ERROR
+} panel_network_state_t;
+
+typedef struct {
+    panel_network_state_t state;
+    panel_preferences_t preferences;
+    bool configured;
+    bool clock_ready;
+    bool setup_active;
+    bool development;
+    char setup_ssid[33];
+    char setup_password[17];
+    char pairing_code[17];
+    char detail[80];
+    uint32_t setup_seconds_left;
+} panel_connectivity_status_t;
+
+esp_err_t panel_connectivity_start(void);
+void panel_connectivity_get_status(panel_connectivity_status_t *status);
+esp_err_t panel_connectivity_open_setup(void);
+esp_err_t panel_connectivity_cancel_setup(void);
+esp_err_t panel_connectivity_set_autorotate(bool enabled);
+bool panel_connectivity_take_snapshot(panel_snapshot_reference_t *reference);

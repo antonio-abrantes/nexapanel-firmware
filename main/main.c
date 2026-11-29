@@ -17,6 +17,8 @@
 #include "board_config.h"
 #include "board_display.h"
 #include "board_touch.h"
+#include "driver/ledc.h"
+#include "panel_connectivity.h"
 
 #define AUTO_INTERVAL_MS 10000
 #define IDLE_AFTER_TOUCH_MS 30000
@@ -40,6 +42,19 @@ static int16_t last_x = 0;
 static int16_t last_y = 0;
 static bool touch_swiping = false;
 static bool touch_cancelled = false;
+static bool network_started;
+static esp_err_t network_start_error;
+static lv_obj_t *network_label;
+static lv_obj_t *setup_overlay;
+static lv_obj_t *setup_details;
+static lv_obj_t *setup_message;
+static panel_connectivity_status_t network_status;
+static int64_t last_network_update_ms;
+static int64_t mode_pending_until;
+static uint8_t applied_brightness = 100;
+static bool backlight_pwm;
+static uint32_t auto_interval_ms = AUTO_INTERVAL_MS;
+static uint32_t idle_resume_ms = IDLE_AFTER_TOUCH_MS;
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
 static lv_obj_t *diagnostic_coordinates;
 static lv_obj_t *diagnostic_event;
@@ -59,6 +74,13 @@ static const char *page_descriptions[] = {
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
 static void save_mode(void) {
+    if (network_started) {
+        if (panel_connectivity_set_autorotate(autorotate) != ESP_OK) {
+            ESP_LOGW(TAG, "Nao foi possivel solicitar a gravacao do modo");
+            mode_pending_until = 0;
+        } else mode_pending_until = now_ms() + 15000;
+        return;
+    }
     nvs_handle_t nvs;
     if (nvs_open("panel", NVS_READWRITE, &nvs) == ESP_OK) {
         nvs_set_u8(nvs, "autorotate", autorotate ? 1 : 0);
@@ -187,6 +209,127 @@ static lv_obj_t *button_at(lv_obj_t *parent, const char *text, int x, int y, int
     return btn;
 }
 
+static void network_button_cb(lv_event_t *event) {
+    if (touch_swiping || touch_cancelled) return;
+    if (!network_started) {
+        lv_label_set_text_fmt(network_label, "Wi-Fi indisponivel: %s", esp_err_to_name(network_start_error));
+        return;
+    }
+    esp_err_t err = panel_connectivity_open_setup();
+    if (err == ESP_OK) lv_label_set_text(network_label, "Abrindo configuracao Wi-Fi...");
+    else {
+        ESP_LOGW(TAG, "Solicitacao de setup falhou: %s", esp_err_to_name(err));
+        lv_label_set_text_fmt(network_label, "Falha ao abrir Wi-Fi: %s", esp_err_to_name(err));
+    }
+}
+
+static void cancel_setup_cb(lv_event_t *event) {
+    if (touch_swiping || touch_cancelled) return;
+    panel_connectivity_cancel_setup();
+}
+
+static void apply_brightness(uint8_t brightness) {
+    if (brightness == applied_brightness) return;
+    esp_err_t err = ESP_OK;
+    if (!backlight_pwm) {
+        ledc_timer_config_t timer = {
+            .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT,
+            .timer_num = LEDC_TIMER_0, .freq_hz = 5000, .clk_cfg = LEDC_AUTO_CLK,
+        };
+        err = ledc_timer_config(&timer);
+        if (err == ESP_OK) {
+            ledc_channel_config_t channel = {
+                .gpio_num = PIN_LCD_BL, .speed_mode = LEDC_LOW_SPEED_MODE,
+                .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0,
+                .duty = 1023, .hpoint = 0,
+            };
+            err = ledc_channel_config(&channel);
+            backlight_pwm = err == ESP_OK;
+        }
+    }
+    if (err == ESP_OK) err = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, brightness * 1023 / 100);
+    if (err == ESP_OK) err = ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    if (err == ESP_OK) applied_brightness = brightness;
+}
+
+static void update_network_ui(void) {
+    if (!network_started || now_ms() - last_network_update_ms < 200) return;
+    last_network_update_ms = now_ms();
+    panel_connectivity_get_status(&network_status);
+    if (strstr(network_status.detail, "Falha ao salvar modo")) mode_pending_until = 0;
+    if (panel_settings_validate_preferences(&network_status.preferences)) {
+        auto_interval_ms = network_status.preferences.interval_ms;
+        idle_resume_ms = network_status.preferences.idle_ms;
+        apply_brightness(network_status.preferences.brightness);
+        if (network_status.preferences.autorotate == autorotate) mode_pending_until = 0;
+        if (!mode_pending_until || now_ms() >= mode_pending_until) {
+            if (autorotate != network_status.preferences.autorotate) {
+                autorotate = network_status.preferences.autorotate;
+                lv_label_set_text(mode_button_label, autorotate ? "AUTO ON" : "AUTO OFF");
+                set_page(0);
+            }
+            mode_pending_until = 0;
+        }
+    }
+    const char *text;
+    switch (network_status.state) {
+        case PANEL_NETWORK_UNCONFIGURED: text = "Toque WI-FI para configurar a rede"; break;
+        case PANEL_NETWORK_SETUP: text = "Wi-Fi: configuracao local aberta"; break;
+        case PANEL_NETWORK_WIFI_CONNECTING: text = "Wi-Fi: conectando..."; break;
+        case PANEL_NETWORK_WIFI_OFFLINE: text = "Wi-Fi offline | configurar: WI-FI"; break;
+        case PANEL_NETWORK_CLOCK_WAIT: text = "Sincronizando hora para HTTPS"; break;
+        case PANEL_NETWORK_SERVER_CONNECTING: text = "Conectando ao servidor..."; break;
+        case PANEL_NETWORK_CONNECTED: text = "Servidor conectado"; break;
+        case PANEL_NETWORK_REVOKED: text = "Acesso revogado | configurar: WI-FI"; break;
+        case PANEL_NETWORK_PAIRING_EXPIRED: text = "Pareamento expirou | toque WI-FI"; break;
+        case PANEL_NETWORK_PAIRING_REJECTED: text = "Pareamento rejeitado | toque WI-FI"; break;
+        case PANEL_NETWORK_EXCHANGE_LOST: text = "Novo pareamento | toque WI-FI"; break;
+        case PANEL_NETWORK_STORAGE_ERROR: text = "Falha ao salvar | toque WI-FI"; break;
+        case PANEL_NETWORK_PROTOCOL_ERROR: text = "Contrato V1 incompativel"; break;
+        case PANEL_NETWORK_PAIRING: text = "Aguardando aprovacao no navegador"; break;
+        default: text = "Servidor offline | configurar: WI-FI"; break;
+    }
+    if (network_status.state == PANEL_NETWORK_PAIRING && network_status.pairing_code[0])
+        lv_label_set_text_fmt(network_label, "APROVAR NO SERVIDOR: %s", network_status.pairing_code);
+    else if (network_status.detail[0] && !network_status.setup_active)
+        lv_label_set_text(network_label, network_status.detail);
+    else lv_label_set_text_fmt(network_label, "%s%s", network_status.development ? "DEV HTTP | " : "", text);
+    if (network_status.setup_active && !setup_overlay) {
+        setup_overlay = lv_obj_create(lv_screen_active());
+        lv_obj_remove_style_all(setup_overlay);
+        lv_obj_set_size(setup_overlay, LCD_W, LCD_H);
+        lv_obj_set_style_bg_color(setup_overlay, lv_color_hex(0x101923), 0);
+        lv_obj_set_style_bg_opa(setup_overlay, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(setup_overlay, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *heading = lv_label_create(setup_overlay);
+        lv_obj_set_pos(heading, 12, 10);
+        lv_label_set_text(heading, "CONFIGURAR NEXAPANEL");
+        setup_details = lv_label_create(setup_overlay);
+        lv_obj_set_pos(setup_details, 12, 38);
+        lv_obj_set_width(setup_details, 296);
+        setup_message = lv_label_create(setup_overlay);
+        lv_obj_set_pos(setup_message, 12, 168);
+        lv_obj_set_width(setup_message, 296);
+        lv_label_set_long_mode(setup_message, LV_LABEL_LONG_DOT);
+        button_at(setup_overlay, "Fechar setup", 8, 192, 304, cancel_setup_cb, NULL);
+        pending_swipe = 0;
+    }
+    if (network_status.setup_active) {
+        lv_label_set_text_fmt(setup_details,
+            "Wi-Fi: %s\nSenha: %s\n\nNo navegador:\nhttp://192.168.4.1\n\nEncerra em %lu:%02lu",
+            network_status.setup_ssid, network_status.setup_password,
+            (unsigned long)network_status.setup_seconds_left / 60,
+            (unsigned long)network_status.setup_seconds_left % 60);
+        lv_label_set_text(setup_message, network_status.detail);
+        last_interaction_ms = now_ms();
+    } else if (setup_overlay) {
+        lv_obj_delete(setup_overlay);
+        setup_overlay = setup_details = setup_message = NULL;
+        last_interaction_ms = now_ms();
+        set_page(0);
+    }
+}
+
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
 static void diagnostic_event_cb(lv_event_t *event) {
     if (touch_swiping || touch_cancelled) return;
@@ -240,10 +383,16 @@ static void init_ui(void) {
     lv_label_set_long_mode(body_label, LV_LABEL_LONG_WRAP);
     footer_label = lv_label_create(screen);
     lv_obj_set_pos(footer_label, 14, 156);
-    button_at(screen, "<", 8, 192, 53, prev_cb, NULL);
-    button_at(screen, "AUTO OFF", 69, 192, 181, mode_cb, &mode_button_label);
-    button_at(screen, ">", 258, 192, 53, next_cb, NULL);
+    button_at(screen, "<", 8, 192, 44, prev_cb, NULL);
+    button_at(screen, "AUTO OFF", 60, 192, 100, mode_cb, &mode_button_label);
+    button_at(screen, "WI-FI", 168, 192, 84, network_button_cb, NULL);
+    button_at(screen, ">", 260, 192, 52, next_cb, NULL);
     lv_label_set_text(mode_button_label, autorotate ? "AUTO ON" : "AUTO OFF");
+    network_label = lv_label_create(screen);
+    lv_obj_set_pos(network_label, 8, 171);
+    lv_obj_set_width(network_label, 304);
+    lv_label_set_long_mode(network_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_label_set_text(network_label, "Wi-Fi: iniciando...");
     set_page(0);
 }
 
@@ -314,6 +463,15 @@ void app_main(void) {
     show_lvgl_color_test();
 #endif
     init_ui();
+#ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
+    network_start_error = panel_connectivity_start();
+    network_started = network_start_error == ESP_OK;
+    if (!network_started) {
+        ESP_LOGW(TAG, "Rede indisponivel nesta inicializacao: %s (%d)",
+                 esp_err_to_name(network_start_error), (int)network_start_error);
+        lv_label_set_text_fmt(network_label, "Wi-Fi indisponivel: %s", esp_err_to_name(network_start_error));
+    }
+#endif
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
     lv_obj_clean(lv_screen_active());
     init_touch_diagnostics();
@@ -322,19 +480,22 @@ void app_main(void) {
     ESP_LOGI(TAG, "CYD pronto! Heap livre=%lu bytes", (unsigned long)esp_get_free_heap_size());
     while (true) {
         lv_timer_handler();
+#ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
+        update_network_ui();
+#endif
         if (pending_swipe != 0) {
             const int direction = pending_swipe;
             pending_swipe = 0;
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
             lv_label_set_text_fmt(diagnostic_event, "Swipe para %s", direction > 0 ? "esquerda" : "direita");
 #else
-            set_page(direction);
+            if (!setup_overlay) set_page(direction);
 #endif
         }
 #ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
         int64_t t = now_ms();
-        if (autorotate && (t - last_interaction_ms) >= IDLE_AFTER_TOUCH_MS &&
-            (t - last_auto_ms) >= AUTO_INTERVAL_MS) set_page(1);
+        if (!setup_overlay && autorotate && (t - last_interaction_ms) >= idle_resume_ms &&
+            (t - last_auto_ms) >= auto_interval_ms) set_page(1);
 #endif
         vTaskDelay(pdMS_TO_TICKS(10));
     }

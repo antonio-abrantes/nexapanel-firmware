@@ -1,5 +1,25 @@
 menu "NexaPanel"
 
+config NEXAPANEL_SETUP_PASSWORD
+    string "Senha temporaria do setup Wi-Fi (8 a 16 caracteres)"
+    default "nexa1234"
+    help
+        Senha fixa do ponto de acesso de configuracao nesta etapa de desenvolvimento.
+        Nao e a senha da rede domestica nem a credencial de pareamento.
+
+config NEXAPANEL_SETUP_TIMEOUT_SECONDS
+    int "Duracao maxima do setup Wi-Fi em segundos"
+    range 60 900
+    default 600
+
+config NEXAPANEL_ALLOW_INSECURE_DEVELOPMENT
+    bool "Permitir servidor HTTP local de desenvolvimento"
+    default n
+    help
+        Exige tambem a opcao explicita no formulario local. Aceita somente
+        IPv4 privado literal (10/8, 172.16/12 ou 192.168/16), sem DNS.
+        HTTPS e validacao de certificado continuam como padrao.
+
 config NEXAPANEL_DISPLAY_SELF_TEST
     bool "Mostrar cores RAW e LVGL ao iniciar"
     default y

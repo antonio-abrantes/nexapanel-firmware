@@ -1,1 +1,7 @@
-idf_component_register(SRCS "main.c" "board_display.c" "board_touch.c" INCLUDE_DIRS "." REQUIRES esp_lcd driver esp_timer nvs_flash)
+idf_component_register(
+    SRCS "panel_connectivity.c" "panel_provisioning.c" "panel_client.c" "panel_settings.c"
+         "main.c" "board_display.c" "board_touch.c"
+    INCLUDE_DIRS "."
+    REQUIRES esp_lcd driver esp_driver_ledc esp_timer nvs_flash esp_wifi esp_event esp_netif
+             esp_http_server esp_http_client tcp_transport esp-tls mbedtls json http_parser esp_app_format
+)
