@@ -7,7 +7,7 @@
 #include "freertos/task.h"
 
 #define METRIC_SLOTS 24
-#define MONITOR_SLOTS 9
+#define MONITOR_SLOTS 14
 #define CLOCK_SLOTS 8
 #define LIVE_SLOTS (METRIC_SLOTS + MONITOR_SLOTS)
 #define TOTAL_SLOTS (LIVE_SLOTS + CLOCK_SLOTS)
@@ -23,6 +23,54 @@ typedef struct {
 
 static metric_t *slots[TOTAL_SLOTS];
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
+typedef struct command_grant {
+    char source[65];
+    panel_command_access_t access;
+    struct command_grant *next;
+} command_grant_t;
+static command_grant_t *command_grants;
+static uint32_t command_epoch;
+static unsigned command_grant_count;
+
+void panel_metrics_set_command_access(const char *source, const char *computer, uint8_t commands) {
+    command_grant_t *candidate = commands ? calloc(1, sizeof(*candidate)) : NULL;
+    command_grant_t *removed = NULL;
+    portENTER_CRITICAL(&lock);
+    command_grant_t **entry = &command_grants;
+    while (*entry && strcmp((*entry)->source, source)) entry = &(*entry)->next;
+    if (commands) {
+        if (!*entry && candidate && command_grant_count <= PANEL_SNAPSHOT_WIDGETS) {
+            *entry = candidate;
+            candidate = NULL;
+            strcpy((*entry)->source, source);
+            ++command_grant_count;
+        }
+        if (*entry) {
+            strcpy((*entry)->access.computer_id, computer);
+            (*entry)->access.commands = commands;
+            (*entry)->access.epoch = command_epoch;
+        }
+    } else if (*entry) {
+        removed = *entry;
+        *entry = removed->next;
+        --command_grant_count;
+    }
+    portEXIT_CRITICAL(&lock);
+    free(candidate);
+    free(removed);
+}
+
+panel_command_access_t panel_metrics_command_access(const char *source) {
+    panel_command_access_t access = {0};
+    portENTER_CRITICAL(&lock);
+    for (const command_grant_t *item = command_grants; item; item = item->next) {
+        if (strcmp(source, item->source)) continue;
+        access = item->access;
+        break;
+    }
+    portEXIT_CRITICAL(&lock);
+    return access;
+}
 
 static const cJSON *field(const cJSON *obj, const char *name) {
     return cJSON_GetObjectItemCaseSensitive(obj, name);
@@ -68,6 +116,7 @@ static bool logical_batch(metric_t *record, const cJSON *value) {
 }
 
 static bool parse_metric(metric_t *m, const cJSON *obj, const char *source, int64_t now) {
+    m->value.received_at = now;
     const char *key = str(obj, "key", 96);
     const char *kind = str(obj, "type", 12);
     const char *unit = str(obj, "unit", 24);
@@ -181,8 +230,17 @@ void panel_metrics_clear(bool include_clock) {
     portENTER_CRITICAL(&lock);
     memcpy(previous, slots, count * sizeof(*slots));
     memset(slots, 0, count * sizeof(*slots));
+    command_grant_t *grants = command_grants;
+    command_grants = NULL;
+    command_grant_count = 0;
+    ++command_epoch;
     portEXIT_CRITICAL(&lock);
     for (size_t i = 0; i < count; ++i) free(previous[i]);
+    while (grants) {
+        command_grant_t *item = grants;
+        grants = item->next;
+        free(item);
+    }
 }
 
 static void read_metric(const char *source, const char *key, const char *hardware, const char *sensor,

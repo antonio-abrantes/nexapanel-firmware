@@ -35,6 +35,17 @@ typedef struct {
 } panel_action_result_t;
 
 typedef void (*panel_snapshot_available_cb_t)(const panel_snapshot_reference_t *reference);
+typedef struct {
+    char source_id[PANEL_ID_SIZE], computer_id[PANEL_ID_SIZE], request_id[33];
+    int64_t expires_at;
+    uint32_t session_epoch;
+    panel_pc_command_t command;
+    int value;
+} panel_pc_request_t;
+
+typedef struct {
+    char request_id[33], status[16];
+} panel_pc_result_t;
 
 void panel_client_init(const panel_network_config_t *network, panel_identity_t *identity,
                        const char *device_id, panel_snapshot_available_cb_t callback);
@@ -46,3 +57,5 @@ panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_
 bool panel_client_snapshot_report(const panel_snapshot_reference_t *reference, const char *error);
 bool panel_client_send_action(const panel_action_request_t *request);
 bool panel_client_take_action_result(panel_action_result_t *result);
+bool panel_client_send_command(const panel_pc_request_t *request);
+bool panel_client_take_command_result(panel_pc_result_t *result);

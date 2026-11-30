@@ -53,6 +53,9 @@ static bool report_pending;
 static panel_action_request_t pending_action_request;
 static panel_action_result_t pending_action_result;
 static bool action_request_pending, action_result_pending;
+static panel_pc_request_t pending_pc_request;
+static panel_pc_result_t pending_pc_result;
+static bool pc_request_pending, pc_result_pending;
 static portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t commands;
 static EventGroupHandle_t wifi_events;
@@ -99,6 +102,7 @@ static void invalidate_snapshots(void) {
     staged_snapshot = NULL;
     snapshot_busy = false;
     snapshot_pending = report_pending = action_request_pending = action_result_pending = false;
+    pc_request_pending = pc_result_pending = false;
     applied_snapshot = (panel_snapshot_reference_t){0};
     portEXIT_CRITICAL(&status_lock);
     panel_snapshot_cache_select(NULL);
@@ -123,7 +127,7 @@ static void publish(panel_network_state_t state) {
     snprintf(status.detail, sizeof(status.detail), "%s", detail);
     portENTER_CRITICAL(&status_lock);
     public_status = status;
-    if (state != PANEL_NETWORK_CONNECTED) snapshot_pending = action_request_pending = false;
+    if (state != PANEL_NETWORK_CONNECTED) snapshot_pending = action_request_pending = pc_request_pending = false;
     portEXIT_CRITICAL(&status_lock);
 }
 
@@ -188,21 +192,45 @@ bool panel_connectivity_take_action_result(panel_action_result_t *result) {
     return available;
 }
 
+bool panel_connectivity_send_command(const panel_pc_request_t *request) {
+    portENTER_CRITICAL(&status_lock);
+    bool accepted = public_status.state == PANEL_NETWORK_CONNECTED && !pc_request_pending;
+    if (accepted) {
+        pending_pc_request = *request;
+        pc_request_pending = true;
+    }
+    portEXIT_CRITICAL(&status_lock);
+    return accepted;
+}
+
+bool panel_connectivity_take_command_result(panel_pc_result_t *result) {
+    portENTER_CRITICAL(&status_lock);
+    bool available = pc_result_pending;
+    if (available) *result = pending_pc_result;
+    pc_result_pending = false;
+    portEXIT_CRITICAL(&status_lock);
+    return available;
+}
+
 static void service_panel(void) {
     panel_snapshot_reference_t announced, report, applied;
     panel_action_request_t action;
+    panel_pc_request_t pc;
     const char *error;
     portENTER_CRITICAL(&status_lock);
     bool download = snapshot_pending && !snapshot_busy;
     bool notify = report_pending;
     bool send_action = action_request_pending;
+    bool send_pc = pc_request_pending;
     announced = pending_snapshot;
     applied = applied_snapshot;
     report = report_reference;
     action = pending_action_request;
+    pc = pending_pc_request;
     error = report_error;
     if (download) snapshot_pending = false;
     report_pending = action_request_pending = false;
+    pc_request_pending = false;
     portEXIT_CRITICAL(&status_lock);
     if (notify && !panel_client_snapshot_report(&report, error)) {
         portENTER_CRITICAL(&status_lock);
@@ -214,6 +242,18 @@ static void service_panel(void) {
         portEXIT_CRITICAL(&status_lock);
     }
     if (send_action) panel_client_send_action(&action);
+    panel_pc_result_t pc_result;
+    bool failed = send_pc && !panel_client_send_command(&pc);
+    if (panel_client_take_command_result(&pc_result) || failed) {
+        if (failed) {
+            strcpy(pc_result.request_id, pc.request_id);
+            strcpy(pc_result.status, "unavailable");
+        }
+        portENTER_CRITICAL(&status_lock);
+        pending_pc_result = pc_result;
+        pc_result_pending = true;
+        portEXIT_CRITICAL(&status_lock);
+    }
     panel_action_result_t action_result;
     if (panel_client_take_action_result(&action_result)) {
         portENTER_CRITICAL(&status_lock);

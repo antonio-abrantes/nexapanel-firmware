@@ -124,6 +124,7 @@ static void touch_cb(lv_indev_t *dev, lv_indev_data_t *data) {
     board_touch_point_t point;
     board_touch_state_t state = board_touch_read(&point);
     if (state == BOARD_TOUCH_INVALID) {
+        panel_view_cancel_volume_drag();
         /* Cancela o contato inteiro; ruido nao deve virar clique ou novo toque. */
         if (!touch_cancelled) lv_indev_wait_release(dev);
         touch_cancelled = true;
@@ -139,8 +140,11 @@ static void touch_cb(lv_indev_t *dev, lv_indev_data_t *data) {
         }
         int dx = (int)last_x - touch_start_x;
         int dy = (int)last_y - touch_start_y;
-        if (!touch_swiping && abs(dx) > 55 && abs(dx) > abs(dy) * 2) {
+        const bool dragging_volume = panel_view_volume_dragging();
+        if (!touch_swiping && ((dragging_volume && abs(dy) > 24) ||
+            (!dragging_volume && abs(dx) > 55 && abs(dx) > abs(dy) * 2))) {
             touch_swiping = true;
+            panel_view_cancel_volume_drag();
             /* Impede que o mesmo contato ative um botao e troque a pagina. */
             lv_indev_wait_release(dev);
         }
@@ -152,7 +156,7 @@ static void touch_cb(lv_indev_t *dev, lv_indev_data_t *data) {
         data->state = LV_INDEV_STATE_RELEASED;
         data->point.x = last_x;
         data->point.y = last_y;
-        if (touch_prev && !touch_cancelled) {
+        if (touch_prev && !touch_cancelled && !panel_view_volume_dragging()) {
             const int dx = (int)last_x - touch_start_x;
             const int dy = (int)last_y - touch_start_y;
             if (abs(dx) > 55 && abs(dx) > abs(dy) * 2) pending_swipe = dx < 0 ? 1 : -1;
@@ -485,8 +489,8 @@ static void update_network_ui(void) {
     if (strcmp(lv_label_get_text(network_label), message)) lv_label_set_text(network_label, message);
     bool online = network_status.state == PANEL_NETWORK_CONNECTED;
     if (online != lv_obj_has_flag(network_slash, LV_OBJ_FLAG_HIDDEN)) {
-        lv_obj_set_style_text_color(network_icon, lv_color_hex(online ? PANEL_THEME_MINT : PANEL_THEME_RED), 0);
-        lv_obj_set_style_text_color(network_label, lv_color_hex(online ? PANEL_THEME_MINT : PANEL_THEME_MUTED), 0);
+        lv_obj_set_style_text_color(network_icon, lv_color_hex(online ? PANEL_THEME_CONNECTED : PANEL_THEME_RED), 0);
+        lv_obj_set_style_text_color(network_label, lv_color_hex(online ? PANEL_THEME_CONNECTED : PANEL_THEME_MUTED), 0);
         if (online) lv_obj_add_flag(network_slash, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_remove_flag(network_slash, LV_OBJ_FLAG_HIDDEN);
     }

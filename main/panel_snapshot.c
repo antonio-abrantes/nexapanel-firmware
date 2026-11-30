@@ -22,7 +22,7 @@ static const char *const font_names[] = {"regular", "small", "large"};
 static const char *const align_names[] = {"left", "center", "right"};
 static const char *const icon_names[] = {"home", "light", "power", "play", "pause", "next", "previous", "volume",
                                         "mute", "settings", "clock", "computer", "link"};
-static const char *const commands[] = {"media.playPause", "media.next", "media.previous", "audio.setVolume", "audio.setMute"};
+const char *const panel_pc_command_names[] = {"media.playPause", "media.next", "media.previous", "audio.setVolume", "audio.setMute"};
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
 static char peek(const json_t *j) { return j->cursor < j->length ? j->text[j->cursor] : '\0'; }
@@ -393,10 +393,11 @@ static bool widget_props(json_t *j, panel_snapshot_t *s, const token_t *p, panel
                 if (type(j, value) != '[') return false;
                 unsigned seen = 0;
                 for (const token_t *t = value + 1; t < j->tokens + value->next; t = j->tokens + t->next) {
-                    index = choice(j, t, commands, COUNT(commands));
+                    index = choice(j, t, panel_pc_command_names, PANEL_PC_COMMAND_COUNT);
                     if (index < 0 || (seen & (1u << index))) return false;
                     seen |= 1u << index;
                 }
+                w->media_controls = seen;
             }
             break;
         case PANEL_WIDGET_METRIC:

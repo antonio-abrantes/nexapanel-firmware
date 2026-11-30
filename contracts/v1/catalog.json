@@ -209,6 +209,11 @@
       "type": "boolean",
       "unit": "bool",
       "scope": "system"
+    },
+    "media.player": {
+      "type": "text",
+      "unit": "text",
+      "scope": "media_session"
     }
   },
   "commands": [
@@ -298,11 +303,19 @@
     },
     "command.result": {
       "payload": "CommandResult",
-      "direction": "agent_to_server"
+      "direction": "agent_or_server"
     },
     "error": {
       "payload": "WireError",
       "direction": "both"
+    },
+    "command.request": {
+      "payload": "CommandRequest",
+      "direction": "panel_to_server"
+    },
+    "command.access": {
+      "payload": "CommandAccess",
+      "direction": "server_to_panel"
     }
   }
 }

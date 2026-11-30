@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "esp_timer.h"
+#include "panel_connectivity.h"
 #include "panel_fonts.h"
 #include "panel_metrics.h"
 #include "panel_theme.h"
@@ -13,16 +15,37 @@
 #define LOAD_CRITICAL 90
 #define CPU_THERMAL_WARNING_MARGIN 5
 #define CPU_THERMAL_RECOVERY_MARGIN 8
+#define MEDIA_MIN_WIDTH 180
+#define MEDIA_MIN_HEIGHT 110
+#define MEDIA_COMPACT_HEIGHT 126
+#define MEDIA_MAX_EXPANSION 34
+
+static const char media_idle_prefix[] = "Sem reprodução · ";
+
+typedef struct {
+    lv_obj_t *buttons[PANEL_PC_COMMAND_COUNT], *icons[PANEL_PC_COMMAND_COUNT];
+    lv_obj_t *slider, *volume_label, *feedback_label;
+    const char *source;
+    uint8_t configured;
+    bool dragging, mute_value;
+    int preview, queued;
+    char volume_text[10], feedback[64], request_id[33];
+    panel_pc_command_t pending;
+    panel_command_access_t sent_access, drag_access;
+    int64_t sent_at, deadline, observe_until, feedback_until;
+    int sent_value;
+} media_view_t;
 
 typedef struct {
     const panel_widget_t *model;
     lv_obj_t *primary, *secondary, *indicator;
-    char primary_text[160], secondary_text[104], feedback[36];
+    char primary_text[160], secondary_text[PANEL_TEXT_BYTES + sizeof(media_idle_prefix)], feedback[36];
     uint8_t cores[32], displayed_cores;
     uint32_t accent;
     int16_t level;
     bool cpu_temperature;
     bool utilization, home_shortcut, thermal_warning;
+    media_view_t *media;
 } widget_view_t;
 
 typedef struct {
@@ -46,6 +69,7 @@ typedef struct {
 
 static page_view_t views[2];
 static page_view_t *visible, *prepared;
+static media_view_t *volume_drag, *pc_pending;
 
 static int at_least_one(int value) { return value > 0 ? value : 1; }
 
@@ -135,6 +159,100 @@ static void paint_label(lv_obj_t *label, uint32_t rgb) {
     lv_color_t tint = lv_color_hex(rgb);
     if (!lv_color_eq(lv_obj_get_style_text_color(label, 0), tint))
         lv_obj_set_style_text_color(label, tint, 0);
+}
+
+static void media_feedback(media_view_t *media, const char *message, int64_t now) {
+    media->feedback_until = now + 3500;
+    update_label(media->feedback_label, media->feedback, sizeof(media->feedback), message);
+}
+
+static bool same_command_target(panel_command_access_t a, panel_command_access_t b) {
+    return a.epoch == b.epoch && strcmp(a.computer_id, b.computer_id) == 0;
+}
+
+bool panel_view_volume_dragging(void) { return volume_drag != NULL; }
+
+void panel_view_cancel_volume_drag(void) {
+    if (!volume_drag) return;
+    volume_drag->dragging = false;
+    volume_drag = NULL;
+}
+
+static void send_media_command(media_view_t *media, panel_pc_command_t command, int value, int64_t now) {
+    const panel_command_access_t access = panel_metrics_command_access(media->source);
+    if (!(access.commands & media->configured & (1u << command))) {
+        media_feedback(media, "Indisponível", now);
+        return;
+    }
+    if (pc_pending) {
+        if (pc_pending == media && media->pending == PANEL_PC_VOLUME && command == PANEL_PC_VOLUME &&
+            same_command_target(media->sent_access, access))
+            media->queued = value;
+        return;
+    }
+    panel_pc_request_t request = {.command = command, .value = value, .session_epoch = access.epoch,
+        .expires_at = now + 1500};
+    snprintf(request.source_id, sizeof(request.source_id), "%s", media->source);
+    snprintf(request.computer_id, sizeof(request.computer_id), "%s", access.computer_id);
+    panel_client_random_hex(request.request_id, 16);
+    if (!panel_connectivity_send_command(&request)) {
+        media_feedback(media, "Indisponível", now);
+        return;
+    }
+    pc_pending = media;
+    media->sent_access = access;
+    media->sent_at = now;
+    media->sent_value = value;
+    media->observe_until = 0;
+    media->pending = command;
+    media->deadline = now + 8000;
+    memcpy(media->request_id, request.request_id, sizeof(media->request_id));
+    media_feedback(media, "Aguardando resposta…", now);
+}
+
+static void media_deleted(lv_event_t *event) {
+    media_view_t *media = lv_event_get_user_data(event);
+    if (volume_drag == media) volume_drag = NULL;
+    if (pc_pending == media) pc_pending = NULL;
+    free(media);
+}
+
+static void media_button(lv_event_t *event) {
+    media_view_t *media = lv_event_get_user_data(event);
+    lv_obj_t *button = lv_event_get_target_obj(event);
+    for (unsigned command = 0; command < PANEL_PC_COMMAND_COUNT; ++command) {
+        if (media->buttons[command] != button) continue;
+        send_media_command(media, command, command == PANEL_PC_MUTE && media->mute_value,
+            esp_timer_get_time() / 1000);
+        return;
+    }
+}
+
+static void media_slider(lv_event_t *event) {
+    media_view_t *media = lv_event_get_user_data(event);
+    lv_obj_t *slider = lv_event_get_target_obj(event);
+    switch (lv_event_get_code(event)) {
+        case LV_EVENT_PRESSED:
+            volume_drag = media;
+            media->dragging = true;
+            media->preview = lv_slider_get_value(slider);
+            media->drag_access = panel_metrics_command_access(media->source);
+            break;
+        case LV_EVENT_VALUE_CHANGED:
+            if (media->dragging) media->preview = lv_slider_get_value(slider);
+            break;
+        case LV_EVENT_RELEASED:
+            if (!media->dragging) break;
+            panel_view_cancel_volume_drag();
+            if (same_command_target(media->drag_access, panel_metrics_command_access(media->source)))
+                send_media_command(media, PANEL_PC_VOLUME, lv_slider_get_value(slider), esp_timer_get_time() / 1000);
+            break;
+        case LV_EVENT_PRESS_LOST:
+            if (volume_drag == media) panel_view_cancel_volume_drag();
+            break;
+        default:
+            break;
+    }
 }
 
 static void draw_cores(lv_event_t *event) {
@@ -424,6 +542,59 @@ static bool render_progress(lv_obj_t *card, widget_view_t *item, uint32_t foregr
     return item->primary && item->secondary;
 }
 
+static bool render_media(lv_obj_t *card, page_view_t *page, widget_view_t *item) {
+    const panel_widget_t *w = item->model;
+    media_view_t *media = calloc(1, sizeof(*media));
+    if (!media) return false;
+    item->media = media;
+    media->source = panel_snapshot_text(page->snapshot, w->binding.source);
+    media->queued = -1;
+    lv_obj_add_event_cb(card, media_deleted, LV_EVENT_DELETE, media);
+    item->secondary = label(card, 6, 3, w->width - 12, false, PANEL_THEME_VIOLET, 1);
+    item->primary = label(card, 6, 20, w->width - 12, false, PANEL_THEME_TEXT, w->font);
+    if (!item->primary || !item->secondary) return false;
+    if (w->width < MEDIA_MIN_WIDTH || w->height < MEDIA_MIN_HEIGHT || !w->media_controls) return true;
+    media->configured = w->media_controls;
+    const panel_pc_command_t positions[] = {PANEL_PC_PREVIOUS, PANEL_PC_PLAY_PAUSE, PANEL_PC_NEXT, PANEL_PC_MUTE};
+    const char *icons[] = {LV_SYMBOL_PREV, LV_SYMBOL_PLAY, LV_SYMBOL_NEXT, LV_SYMBOL_MUTE};
+    const int button_width = (w->width - 12) / 4;
+    const int extra_height = LV_CLAMP(0, w->height - MEDIA_COMPACT_HEIGHT, MEDIA_MAX_EXPANSION);
+    const int button_height = 27 + extra_height / 2;
+    const int volume_y = 81 + extra_height * 3 / 4;
+    for (unsigned i = 0; i < 4; ++i) {
+        const panel_pc_command_t command = positions[i];
+        if (!(media->configured & (1u << command))) continue;
+        lv_obj_t *button = box(card, 6 + i * button_width, 42, button_width - 4, button_height);
+        if (!button) return false;
+        media->buttons[command] = button;
+        panel_theme_card(button, lv_color_hex(PANEL_THEME_CHROME), lv_color_hex(PANEL_THEME_BORDER));
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_event_cb(button, media_button, LV_EVENT_CLICKED, media);
+        media->icons[command] = label(button, 0, 0, button_width - 6, true, PANEL_THEME_VIOLET, 0);
+        if (!media->icons[command]) return false;
+        lv_obj_center(media->icons[command]);
+        lv_label_set_text_static(media->icons[command], icons[i]);
+    }
+    if (media->configured & (1u << PANEL_PC_VOLUME)) {
+        media->slider = lv_slider_create(card);
+        if (!media->slider) return false;
+        lv_obj_set_pos(media->slider, 13, volume_y);
+        lv_obj_set_size(media->slider, w->width - 70, 11);
+        lv_obj_set_ext_click_area(media->slider, 7);
+        lv_slider_set_range(media->slider, 0, 100);
+        lv_obj_set_style_bg_color(media->slider, lv_color_hex(PANEL_THEME_TRACK), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(media->slider, lv_color_hex(PANEL_THEME_VIOLET), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(media->slider, lv_color_hex(PANEL_THEME_VIOLET), LV_PART_KNOB);
+        lv_obj_add_flag(media->slider, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_event_cb(media->slider, media_slider, LV_EVENT_ALL, media);
+        media->volume_label = label(card, w->width - 48, volume_y - 4, 44, true, PANEL_THEME_VIOLET, 1);
+        if (!media->volume_label) return false;
+        lv_obj_add_flag(media->volume_label, LV_OBJ_FLAG_HIDDEN);
+    }
+    media->feedback_label = label(card, 6, 94 + extra_height, w->width - 12, false, PANEL_THEME_MUTED, 1);
+    return media->feedback_label != NULL;
+}
+
 static bool render_widget(page_view_t *page, widget_view_t *item) {
     const panel_widget_t *w = item->model;
     const uint32_t foreground = color(w->foreground, PANEL_THEME_TEXT);
@@ -463,6 +634,8 @@ static bool render_widget(page_view_t *page, widget_view_t *item) {
         if (!item->primary) return false;
         lv_label_set_long_mode(item->primary, LV_LABEL_LONG_WRAP);
         lv_obj_center(item->primary);
+    } else if (w->kind == PANEL_WIDGET_MEDIA) {
+        return render_media(card, page, item);
     } else if (w->kind == PANEL_WIDGET_TEXT || w->kind == PANEL_WIDGET_CLOCK) {
         item->primary = label(card, 0, 0, w->width, w->kind == PANEL_WIDGET_CLOCK, foreground, w->font);
         if (!item->primary) return false;
@@ -606,10 +779,112 @@ static void update_progress(widget_view_t *item, const panel_value_t *sample, co
     item->level = level;
 }
 
+static void finish_media_command(media_view_t *media, const char *status, int64_t now) {
+    pc_pending = NULL;
+    const int queued = media->queued;
+    media->queued = -1;
+    if (strcmp(status, "accepted") == 0) {
+        if (queued >= 0 && !media->dragging &&
+            same_command_target(media->sent_access, panel_metrics_command_access(media->source))) {
+            send_media_command(media, PANEL_PC_VOLUME, queued, now);
+            return;
+        }
+        if (media->pending == PANEL_PC_VOLUME) {
+            media->observe_until = now + 8000;
+            media_feedback(media, "Aceito · aguardando leitura", now);
+        } else media_feedback(media, "Aceito pelo Windows", now);
+    } else {
+        media_feedback(media, strcmp(status, "uncertain") == 0 ? "Resultado incerto" :
+            strcmp(status, "expired") == 0 ? "Comando expirado" :
+            strcmp(status, "failed") == 0 ? "Comando recusado" : "Indisponível", now);
+    }
+}
+
+static void refresh_media(page_view_t *page, widget_view_t *item, int64_t now, bool online) {
+    media_view_t *media = item->media;
+    panel_value_t player, title, playing, volume, mute;
+    panel_metrics_lookup(media->source, "media.player", now, &player);
+    panel_metrics_lookup(media->source, "media.playing", now, &playing);
+    panel_metrics_lookup(media->source, "audio.volume.percent", now, &volume);
+    panel_metrics_lookup(media->source, "audio.mute", now, &mute);
+    panel_metrics_read(page->snapshot, item->model, now, &title);
+    const bool has_playing = playing.quality == PANEL_DATA_FRESH && playing.kind == PANEL_VALUE_FLAG;
+    const bool has_volume = volume.quality == PANEL_DATA_FRESH && volume.kind == PANEL_VALUE_NUMBER &&
+        volume.value.number >= 0 && volume.value.number <= 100;
+    const bool has_mute = mute.quality == PANEL_DATA_FRESH && mute.kind == PANEL_VALUE_FLAG;
+    const char *name = player.quality == PANEL_DATA_FRESH && player.kind == PANEL_VALUE_TEXT ?
+        player.value.text : panel_snapshot_text(page->snapshot, item->model->text);
+    char heading[sizeof(item->secondary_text)];
+    snprintf(heading, sizeof(heading), "%s%.*s", has_playing ?
+        (playing.value.flag ? "Tocando · " : media_idle_prefix) : "", PANEL_TEXT_BYTES, name);
+    update_label(item->secondary, item->secondary_text, sizeof(item->secondary_text), heading);
+    update_label(item->primary, item->primary_text, sizeof(item->primary_text),
+        title.quality == PANEL_DATA_FRESH && title.kind == PANEL_VALUE_TEXT ? title.value.text : "Sem mídia");
+
+    const panel_command_access_t access = panel_metrics_command_access(media->source);
+    uint8_t eligible = online ? access.commands & media->configured : 0;
+    if (!has_mute) eligible &= ~(1u << PANEL_PC_MUTE);
+    if (!has_volume) eligible &= ~(1u << PANEL_PC_VOLUME);
+    if (media->dragging && (!(eligible & (1u << PANEL_PC_VOLUME)) ||
+        !same_command_target(media->drag_access, access))) panel_view_cancel_volume_drag();
+    if (pc_pending == media) {
+        if (!online || !same_command_target(media->sent_access, access) || media->deadline <= now)
+            finish_media_command(media, "uncertain", now);
+    }
+    if (media->observe_until) {
+        if (!online || !(eligible & (1u << PANEL_PC_VOLUME)) || !same_command_target(media->sent_access, access)) {
+            media->observe_until = 0;
+            media_feedback(media, "Leitura indisponível", now);
+        } else if (volume.received_at > media->sent_at && abs((int)(volume.value.number + 0.5) - media->sent_value) <= 1) {
+            media->observe_until = 0;
+            media_feedback(media, "Volume confirmado", now);
+        } else if (media->observe_until <= now) {
+            media->observe_until = 0;
+            media_feedback(media, "Volume sem confirmação", now);
+        }
+    }
+    if (pc_pending != media && !media->observe_until && media->feedback_until <= now)
+        update_label(media->feedback_label, media->feedback, sizeof(media->feedback), "");
+
+    for (unsigned command = 0; command < PANEL_PC_COMMAND_COUNT; ++command) {
+        if (!media->buttons[command]) continue;
+        lv_obj_set_flag(media->buttons[command], LV_OBJ_FLAG_HIDDEN, !(eligible & (1u << command)));
+        if (pc_pending) lv_obj_add_state(media->buttons[command], LV_STATE_DISABLED);
+        else lv_obj_remove_state(media->buttons[command], LV_STATE_DISABLED);
+    }
+    const char *play_icon = has_playing && playing.value.flag ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY;
+    const char *mute_icon = has_mute && mute.value.flag ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE;
+    if (media->icons[PANEL_PC_PLAY_PAUSE] && strcmp(lv_label_get_text(media->icons[PANEL_PC_PLAY_PAUSE]), play_icon))
+        lv_label_set_text_static(media->icons[PANEL_PC_PLAY_PAUSE], play_icon);
+    if (media->icons[PANEL_PC_MUTE] && strcmp(lv_label_get_text(media->icons[PANEL_PC_MUTE]), mute_icon))
+        lv_label_set_text_static(media->icons[PANEL_PC_MUTE], mute_icon);
+    media->mute_value = has_mute && !mute.value.flag;
+    if (!media->slider) return;
+    const bool can_set_volume = (eligible & (1u << PANEL_PC_VOLUME)) != 0;
+    lv_obj_set_flag(media->slider, LV_OBJ_FLAG_HIDDEN, !can_set_volume);
+    lv_obj_set_flag(media->volume_label, LV_OBJ_FLAG_HIDDEN, !can_set_volume);
+    if (!can_set_volume) return;
+    if (pc_pending && (pc_pending != media || media->pending != PANEL_PC_VOLUME))
+        lv_obj_add_state(media->slider, LV_STATE_DISABLED);
+    else lv_obj_remove_state(media->slider, LV_STATE_DISABLED);
+    const bool setting_volume = pc_pending == media && media->pending == PANEL_PC_VOLUME;
+    const int level = media->dragging ? media->preview : media->queued >= 0 ? media->queued :
+        setting_volume || media->observe_until ? media->sent_value : (int)(volume.value.number + 0.5);
+    if (!media->dragging && lv_slider_get_value(media->slider) != level)
+        lv_slider_set_value(media->slider, level, LV_ANIM_OFF);
+    char level_text[10];
+    snprintf(level_text, sizeof(level_text), "%d%%", level);
+    update_label(media->volume_label, media->volume_text, sizeof(media->volume_text), level_text);
+}
+
 static void refresh_item(page_view_t *page, widget_view_t *item, int64_t now, bool clock_ready, bool online) {
     const panel_snapshot_t *s = page->snapshot;
     const panel_widget_t *w = item->model;
     if (w->kind == PANEL_WIDGET_TEXT || item->home_shortcut) return;
+    if (item->media) {
+        refresh_media(page, item, now, online);
+        return;
+    }
     char text[sizeof(item->primary_text)];
     const char *caption = panel_snapshot_text(s, w->text);
     if (w->kind == PANEL_WIDGET_BUTTON) {
@@ -710,6 +985,9 @@ static void refresh_item(page_view_t *page, widget_view_t *item, int64_t now, bo
 }
 
 void panel_view_refresh(int64_t now, bool clock_ready, bool online) {
+    panel_pc_result_t result;
+    if (panel_connectivity_take_command_result(&result) && pc_pending && !strcmp(pc_pending->request_id, result.request_id))
+        finish_media_command(pc_pending, result.status, now);
     if (!visible) return;
     if (visible->clock.time_chars[0]) refresh_clock(&visible->clock, now, clock_ready);
     for (uint8_t i = 0; i < visible->count; ++i) refresh_item(visible, &visible->items[i], now, clock_ready, online);

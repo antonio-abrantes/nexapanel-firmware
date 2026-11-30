@@ -6,14 +6,14 @@
   "catalogVersion": 1,
   "algorithm": "sha256",
   "files": {
-    "nexapanel.schema.json": "d500cc39a0119f18c9447133ec16dd56c205f384b7fad6ba49b7b86d84ff2464",
-    "catalog.json": "882dd3244ddd4afd7e102fbdd41de9dc39273bb5776e94f357bd3193748b3c21",
+    "nexapanel.schema.json": "3a2a23ac334ad5a5d5ea9ce569a524e8760410abead053365576ebbb83267534",
+    "catalog.json": "269d5e25a9e458a0480851f7d40413f655a92723f659dfcbf2ff81e0e9e96bf1",
     ".gitattributes": "a79691a93b46e49ce460c26ef22afcc03d6eca1e63bf2edbc20e96159510f6c9"
   },
   "serverFiles": {
-    "openapi.json": "f11a973f90e264c331593bf285c3702b51c2e25e8892f680d69486a532164516",
+    "openapi.json": "fef7ca4a9dbcd68af9387a44725f0765141219abfb7af7f5c55e007d35527cc7",
     "examples.json": "f388df84f6fe4831c1ef954830592b2ae0b11d0a474260fea7f7838242b6a9de",
-    "constraints.mjs": "b0dd7b85bc605d682adc51d0e9f3221829e3610831bbd2c8b160eca1c69cf6e7",
+    "constraints.mjs": "c2a29ccf53d328286b0d1e6177904d1ede2a075759766004cafd9d4098d93151",
     "layout.mjs": "92c843946a2956b2aac299b5ae62db07e9f9450382f7b55e6bea522cd8fb7648"
   }
 }

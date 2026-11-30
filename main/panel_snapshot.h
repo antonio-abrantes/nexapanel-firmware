@@ -31,6 +31,9 @@ typedef enum {
 
 typedef enum { PANEL_NAV_MANUAL, PANEL_NAV_AUTOMATIC, PANEL_NAV_HYBRID } panel_nav_mode_t;
 typedef enum { PANEL_LAYOUT_REPLACE, PANEL_LAYOUT_APPEND, PANEL_LAYOUT_FACTORY } panel_layout_mode_t;
+typedef enum {
+    PANEL_PC_PLAY_PAUSE, PANEL_PC_NEXT, PANEL_PC_PREVIOUS, PANEL_PC_VOLUME, PANEL_PC_MUTE, PANEL_PC_COMMAND_COUNT
+} panel_pc_command_t;
 typedef struct {
     uint16_t source, metric, hardware, sensor;
 } panel_binding_t;
@@ -40,7 +43,7 @@ typedef struct {
     uint32_t foreground, background;
     uint16_t id, text, unit, target, action, x, y, width, height;
     panel_binding_t binding;
-    uint8_t kind, font, align, decimals, icon, offset, count;
+    uint8_t kind, font, align, decimals, icon, offset, count, media_controls;
     bool arc, clock_12h, clock_date, action_switch;
 } panel_widget_t;
 
@@ -62,6 +65,7 @@ typedef struct {
 } panel_snapshot_t;
 
 extern const char *const panel_widget_names[PANEL_WIDGET_COUNT];
+extern const char *const panel_pc_command_names[PANEL_PC_COMMAND_COUNT];
 
 panel_snapshot_t *panel_snapshot_parse(const char *body, size_t size,
                                        const panel_snapshot_reference_t *reference, const char **error);

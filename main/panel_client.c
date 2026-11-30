@@ -56,6 +56,8 @@ static int64_t last_sent_at;
 static panel_client_state_t retry_state = PANEL_CLIENT_OFFLINE;
 static panel_action_result_t last_action_result;
 static bool action_result_pending;
+static panel_pc_result_t last_pc_result;
+static bool pc_result_pending;
 
 typedef struct {
     char *data;
@@ -154,6 +156,7 @@ void panel_client_close(void) {
     message_started = false;
     welcomed = false;
     action_result_pending = false;
+    pc_result_pending = false;
     session_id[0] = '\0';
 }
 
@@ -393,6 +396,7 @@ static bool send_hello(void) {
     cJSON_AddBoolToObject(capabilities, "computerAverageTemperature", true);
     cJSON_AddBoolToObject(capabilities, "computerThermalHeadroom", true);
     cJSON_AddBoolToObject(capabilities, "computerTjMax", true);
+    cJSON_AddBoolToObject(capabilities, "computerControls", true);
     cJSON_AddBoolToObject(capabilities, "actionSwitches", true);
     cJSON_AddBoolToObject(capabilities, "progressArc", true);
     cJSON_AddBoolToObject(capabilities, "logicalCpu", true);
@@ -460,6 +464,55 @@ bool panel_client_take_action_result(panel_action_result_t *result) {
     if (!action_result_pending) return false;
     *result = last_action_result;
     action_result_pending = false;
+    return true;
+}
+
+bool panel_client_send_command(const panel_pc_request_t *request) {
+    if (!welcomed || request->command >= PANEL_PC_COMMAND_COUNT ||
+        request->expires_at <= esp_timer_get_time() / 1000) return false;
+    const panel_command_access_t access = panel_metrics_command_access(request->source_id);
+    if (access.epoch != request->session_epoch || strcmp(access.computer_id, request->computer_id) ||
+        !(access.commands & (1u << request->command))) return false;
+    cJSON *payload = cJSON_CreateObject();
+    if (!payload) return false;
+    cJSON *params = cJSON_AddObjectToObject(payload, "params");
+    if (!params) {
+        cJSON_Delete(payload);
+        return false;
+    }
+    cJSON_AddStringToObject(payload, "sourceId", request->source_id);
+    cJSON_AddStringToObject(payload, "computerId", request->computer_id);
+    cJSON_AddStringToObject(payload, "requestId", request->request_id);
+    cJSON_AddStringToObject(payload, "command", panel_pc_command_names[request->command]);
+    if (request->command == PANEL_PC_VOLUME) cJSON_AddNumberToObject(params, "percent", request->value);
+    if (request->command == PANEL_PC_MUTE) cJSON_AddBoolToObject(params, "mute", request->value != 0);
+    return send_message("command.request", payload);
+}
+
+bool panel_client_take_command_result(panel_pc_result_t *result) {
+    if (!pc_result_pending) return false;
+    *result = last_pc_result;
+    pc_result_pending = false;
+    return true;
+}
+
+static bool command_access(const cJSON *payload) {
+    char source[PANEL_ID_SIZE], computer[PANEL_ID_SIZE] = "";
+    const cJSON *target = cJSON_GetObjectItemCaseSensitive(payload, "computerId");
+    const cJSON *commands = cJSON_GetObjectItemCaseSensitive(payload, "commands");
+    if (!json_string(payload, "sourceId", source, sizeof(source), true) || !cJSON_IsArray(commands) ||
+        (!cJSON_IsNull(target) && !json_string(payload, "computerId", computer, sizeof(computer), true))) return false;
+    uint8_t mask = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, commands) {
+        if (!cJSON_IsString(item)) return false;
+        unsigned index = 0;
+        while (index < PANEL_PC_COMMAND_COUNT && strcmp(panel_pc_command_names[index], item->valuestring)) ++index;
+        if (index == PANEL_PC_COMMAND_COUNT || (mask & (1u << index))) return false;
+        mask |= 1u << index;
+    }
+    if (mask && !computer[0]) return false;
+    panel_metrics_set_command_access(source, computer, mask);
     return true;
 }
 
@@ -596,6 +649,13 @@ static bool handle_message(int64_t now) {
             if (valid && snapshot_callback) snapshot_callback(&reference);
         } else if (valid && strcmp(type, "metrics.update") == 0) {
             if (message_length <= 4096) panel_metrics_receive(payload, now);
+        } else if (valid && strcmp(type, "command.access") == 0) {
+            valid = message_length <= 2048 && command_access(payload);
+        } else if (valid && strcmp(type, "command.result") == 0) {
+            if (message_length <= 2048 &&
+                json_string(payload, "requestId", last_pc_result.request_id, sizeof(last_pc_result.request_id), true) &&
+                json_string(payload, "status", last_pc_result.status, sizeof(last_pc_result.status), true))
+                pc_result_pending = true;
         } else if (valid && strcmp(type, "action.result") == 0) {
             panel_action_result_t result = {0};
             const cJSON *execution = cJSON_GetObjectItemCaseSensitive(payload, "execution");

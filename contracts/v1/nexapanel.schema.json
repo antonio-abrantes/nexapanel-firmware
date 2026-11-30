@@ -1264,6 +1264,9 @@
         },
         "actionSwitches": {
           "type": "boolean"
+        },
+        "computerControls": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -1324,6 +1327,9 @@
           "type": "integer",
           "minimum": 1024,
           "maximum": 16384
+        },
+        "mediaCommands": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -2981,6 +2987,12 @@
         },
         {
           "$ref": "#/$defs/ErrorMessage"
+        },
+        {
+          "$ref": "#/$defs/CommandRequestMessage"
+        },
+        {
+          "$ref": "#/$defs/CommandAccessMessage"
         }
       ],
       "x-maxUtf8Bytes": 16384
@@ -2990,6 +3002,219 @@
         "on",
         "off"
       ]
+    },
+    "CommandRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "sourceId": {
+              "$ref": "#/$defs/Id"
+            },
+            "computerId": {
+              "$ref": "#/$defs/Id"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "command": {
+              "enum": [
+                "media.playPause",
+                "media.next",
+                "media.previous"
+              ]
+            },
+            "params": {
+              "$ref": "#/$defs/Empty"
+            }
+          },
+          "required": [
+            "sourceId",
+            "computerId",
+            "requestId",
+            "command",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sourceId": {
+              "$ref": "#/$defs/Id"
+            },
+            "computerId": {
+              "$ref": "#/$defs/Id"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "command": {
+              "const": "audio.setVolume"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "percent": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "percent"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "sourceId",
+            "computerId",
+            "requestId",
+            "command",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sourceId": {
+              "$ref": "#/$defs/Id"
+            },
+            "computerId": {
+              "$ref": "#/$defs/Id"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "command": {
+              "const": "audio.setMute"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "mute": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "mute"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "sourceId",
+            "computerId",
+            "requestId",
+            "command",
+            "params"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "x-maxUtf8Bytes": 2048
+    },
+    "CommandAccess": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/Id"
+        },
+        "computerId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommandType"
+          },
+          "uniqueItems": true,
+          "maxItems": 5
+        }
+      },
+      "required": [
+        "sourceId",
+        "computerId",
+        "commands"
+      ],
+      "additionalProperties": false
+    },
+    "CommandRequestMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "command.request"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/CommandRequest"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "CommandAccessMessage": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "messageId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "type": {
+          "const": "command.access"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/CommandAccess"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "sequence",
+        "type",
+        "payload",
+        "sessionId"
+      ],
+      "additionalProperties": false
     }
   }
 }

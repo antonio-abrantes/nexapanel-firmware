@@ -46,3 +46,5 @@ esp_err_t panel_connectivity_snapshot_commit(const panel_snapshot_t *snapshot);
 void panel_connectivity_snapshot_result(const panel_snapshot_t *snapshot, const char *error);
 bool panel_connectivity_send_action(const panel_action_request_t *request);
 bool panel_connectivity_take_action_result(panel_action_result_t *result);
+bool panel_connectivity_send_command(const panel_pc_request_t *request);
+bool panel_connectivity_take_command_result(panel_pc_result_t *result);

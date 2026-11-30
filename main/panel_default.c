@@ -45,8 +45,9 @@ static const char layout[] =
             PROPS("{\"label\":\"Ações do servidor\"}")
     "]},"
     PAGE("media", "Mídia")
-        WIDGET("player", "media", 8, 32, 304, 62)
-            PROPS("{\"label\":\"Player\"}")
+        WIDGET("player", "media", 8, 32, 304, 160)
+            PC_METRIC("media.title", "")
+            PROPS("{\"label\":\"Player\",\"controls\":[\"media.playPause\",\"media.next\",\"media.previous\",\"audio.setVolume\",\"audio.setMute\"]}")
     "]},"
     PAGE("clock", "Relógio")
         WIDGET("localtime", "clock", 8, 32, 304, 86)
