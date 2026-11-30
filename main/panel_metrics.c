@@ -45,10 +45,11 @@ void panel_metrics_set_command_access(const char *source, const char *computer, 
             strcpy((*entry)->source, source);
             ++command_grant_count;
         }
-        if (*entry) {
+        if (*entry && ((*entry)->access.commands != commands ||
+                       strcmp((*entry)->access.computer_id, computer))) {
             strcpy((*entry)->access.computer_id, computer);
             (*entry)->access.commands = commands;
-            (*entry)->access.epoch = command_epoch;
+            (*entry)->access.epoch = ++command_epoch;
         }
     } else if (*entry) {
         removed = *entry;

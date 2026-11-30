@@ -543,7 +543,7 @@ panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_
         esp_http_client_open(client, 0) != ESP_OK) goto done;
     const int64_t content_length = esp_http_client_fetch_headers(client);
     int status = esp_http_client_get_status_code(client);
-    if (status == 401 || status == 403) {
+    if (status == 401) {
         block_identity(PANEL_AUTH_REVOKED);
         *error = "revoked";
         goto done;
@@ -604,7 +604,7 @@ static bool connect_websocket(int64_t now) {
     if (esp_transport_ws_set_config(websocket, &ws_config) != ESP_OK) return false;
     if (esp_transport_connect(websocket, origin.host, origin.port, IO_TIMEOUT_MS) != 0) {
         int status = esp_transport_ws_get_upgrade_request_status(websocket);
-        if (status == 401 || status == 403) block_identity(PANEL_AUTH_REVOKED);
+        if (status == 401) block_identity(PANEL_AUTH_REVOKED);
         return false;
     }
     last_received_at = esp_timer_get_time() / 1000;
