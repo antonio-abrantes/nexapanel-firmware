@@ -550,9 +550,16 @@ static bool render_media(lv_obj_t *card, page_view_t *page, widget_view_t *item)
     media->source = panel_snapshot_text(page->snapshot, w->binding.source);
     media->queued = -1;
     lv_obj_add_event_cb(card, media_deleted, LV_EVENT_DELETE, media);
+    const int title_y = 20;
     item->secondary = label(card, 6, 3, w->width - 12, false, PANEL_THEME_VIOLET, 1);
-    item->primary = label(card, 6, 20, w->width - 12, false, PANEL_THEME_TEXT, w->font);
+    item->primary = label(card, 6, title_y, w->width - 12, false, PANEL_THEME_TEXT, w->font);
     if (!item->primary || !item->secondary) return false;
+    if (page->built_in) {
+        const int title_height = 2 * lv_font_get_line_height(font(w->font));
+        lv_obj_set_style_text_line_space(item->primary, 0, LV_PART_MAIN);
+        lv_obj_set_height(item->primary, title_height);
+        lv_label_set_long_mode(item->primary, LV_LABEL_LONG_MODE_DOTS);
+    }
     if (w->width < MEDIA_MIN_WIDTH || w->height < MEDIA_MIN_HEIGHT || !w->media_controls) return true;
     media->configured = w->media_controls;
     const panel_pc_command_t positions[] = {PANEL_PC_PREVIOUS, PANEL_PC_PLAY_PAUSE, PANEL_PC_NEXT, PANEL_PC_MUTE};
@@ -560,11 +567,22 @@ static bool render_media(lv_obj_t *card, page_view_t *page, widget_view_t *item)
     const int button_width = (w->width - 12) / 4;
     const int extra_height = LV_CLAMP(0, w->height - MEDIA_COMPACT_HEIGHT, MEDIA_MAX_EXPANSION);
     const int button_height = 27 + extra_height / 2;
-    const int volume_y = 81 + extra_height * 3 / 4;
+    const int slider_height = 11;
+    const int knob_padding = 5;
+    int button_y = 42;
+    int volume_y = 81 + extra_height * 3 / 4;
+    int feedback_y = 94 + extra_height;
+    if (page->built_in) {
+        const int bottom_margin = 12;
+        const int content_bottom = w->height - lv_obj_get_style_space_top(card, LV_PART_MAIN);
+        volume_y = content_bottom - bottom_margin - slider_height - knob_padding;
+        button_y = volume_y - 12 - button_height;
+        feedback_y = button_y - lv_font_get_line_height(font(1));
+    }
     for (unsigned i = 0; i < 4; ++i) {
         const panel_pc_command_t command = positions[i];
         if (!(media->configured & (1u << command))) continue;
-        lv_obj_t *button = box(card, 6 + i * button_width, 42, button_width - 4, button_height);
+        lv_obj_t *button = box(card, 6 + i * button_width, button_y, button_width - 4, button_height);
         if (!button) return false;
         media->buttons[command] = button;
         panel_theme_card(button, lv_color_hex(PANEL_THEME_CHROME), lv_color_hex(PANEL_THEME_BORDER));
@@ -579,7 +597,8 @@ static bool render_media(lv_obj_t *card, page_view_t *page, widget_view_t *item)
         media->slider = lv_slider_create(card);
         if (!media->slider) return false;
         lv_obj_set_pos(media->slider, 13, volume_y);
-        lv_obj_set_size(media->slider, w->width - 70, 11);
+        lv_obj_set_size(media->slider, w->width - 70, slider_height);
+        if (page->built_in) lv_obj_set_style_pad_ver(media->slider, knob_padding, LV_PART_KNOB);
         lv_obj_set_ext_click_area(media->slider, 7);
         lv_slider_set_range(media->slider, 0, 100);
         lv_obj_set_style_bg_color(media->slider, lv_color_hex(PANEL_THEME_TRACK), LV_PART_MAIN);
@@ -591,7 +610,7 @@ static bool render_media(lv_obj_t *card, page_view_t *page, widget_view_t *item)
         if (!media->volume_label) return false;
         lv_obj_add_flag(media->volume_label, LV_OBJ_FLAG_HIDDEN);
     }
-    media->feedback_label = label(card, 6, 94 + extra_height, w->width - 12, false, PANEL_THEME_MUTED, 1);
+    media->feedback_label = label(card, 6, feedback_y, w->width - 12, false, PANEL_THEME_MUTED, 1);
     return media->feedback_label != NULL;
 }
 
@@ -818,8 +837,16 @@ static void refresh_media(page_view_t *page, widget_view_t *item, int64_t now, b
     snprintf(heading, sizeof(heading), "%s%.*s", has_playing ?
         (playing.value.flag ? "Tocando · " : media_idle_prefix) : "", PANEL_TEXT_BYTES, name);
     update_label(item->secondary, item->secondary_text, sizeof(item->secondary_text), heading);
-    update_label(item->primary, item->primary_text, sizeof(item->primary_text),
-        title.quality == PANEL_DATA_FRESH && title.kind == PANEL_VALUE_TEXT ? title.value.text : "Sem mídia");
+    const char *title_text = title.quality == PANEL_DATA_FRESH && title.kind == PANEL_VALUE_TEXT ?
+        title.value.text : "Sem mídia";
+    if (page->built_in) {
+        if (strcmp(item->primary_text, title_text)) {
+            snprintf(item->primary_text, sizeof(item->primary_text), "%s", title_text);
+            lv_label_set_text(item->primary, item->primary_text);
+        }
+    } else {
+        update_label(item->primary, item->primary_text, sizeof(item->primary_text), title_text);
+    }
 
     const panel_command_access_t access = panel_metrics_command_access(media->source);
     uint8_t eligible = online ? access.commands & media->configured : 0;
