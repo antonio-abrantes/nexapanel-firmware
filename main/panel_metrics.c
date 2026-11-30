@@ -7,8 +7,10 @@
 #include "freertos/task.h"
 
 #define METRIC_SLOTS 24
+#define MONITOR_SLOTS 9
 #define CLOCK_SLOTS 8
-#define TOTAL_SLOTS (METRIC_SLOTS + CLOCK_SLOTS)
+#define LIVE_SLOTS (METRIC_SLOTS + MONITOR_SLOTS)
+#define TOTAL_SLOTS (LIVE_SLOTS + CLOCK_SLOTS)
 #define LOGICAL_MISSING UINT8_MAX
 
 typedef struct {
@@ -118,10 +120,22 @@ static bool same_key(const metric_t *a, const metric_t *b) {
         !strcmp(a->hardware, b->hardware) && !strcmp(a->sensor, b->sensor);
 }
 
+static void slot_range(const char *source, size_t *first, size_t *end) {
+    if (!strcmp(source, "clock")) {
+        *first = LIVE_SLOTS;
+        *end = TOTAL_SLOTS;
+    } else if (!strcmp(source, "pc-monitor")) {
+        *first = METRIC_SLOTS;
+        *end = LIVE_SLOTS;
+    } else {
+        *first = 0;
+        *end = METRIC_SLOTS;
+    }
+}
+
 static void store(metric_t *metric, int64_t now) {
-    const bool clock = !strcmp(metric->source, "clock");
-    const size_t first = clock ? METRIC_SLOTS : 0;
-    const size_t end = clock ? TOTAL_SLOTS : METRIC_SLOTS;
+    size_t first, end;
+    slot_range(metric->source, &first, &end);
     portENTER_CRITICAL(&lock);
     size_t oldest = first;
     size_t target = end;
@@ -163,7 +177,7 @@ bool panel_metrics_receive(const cJSON *payload, int64_t now) {
 
 void panel_metrics_clear(bool include_clock) {
     metric_t *previous[TOTAL_SLOTS];
-    size_t count = include_clock ? TOTAL_SLOTS : METRIC_SLOTS;
+    size_t count = include_clock ? TOTAL_SLOTS : LIVE_SLOTS;
     portENTER_CRITICAL(&lock);
     memcpy(previous, slots, count * sizeof(*slots));
     memset(slots, 0, count * sizeof(*slots));
@@ -174,9 +188,8 @@ void panel_metrics_clear(bool include_clock) {
 static void read_metric(const char *source, const char *key, const char *hardware, const char *sensor,
                         unsigned offset, unsigned count, int64_t now, panel_value_t *value) {
     *value = (panel_value_t){0};
-    const bool clock = !strcmp(source, "clock");
-    const size_t first = clock ? METRIC_SLOTS : 0;
-    const size_t end = clock ? TOTAL_SLOTS : METRIC_SLOTS;
+    size_t first, end;
+    slot_range(source, &first, &end);
     portENTER_CRITICAL(&lock);
     const metric_t *matches[PANEL_DATA_FRESH + 1] = {0};
     bool ambiguous[PANEL_DATA_FRESH + 1] = {0};
@@ -196,6 +209,7 @@ static void read_metric(const char *source, const char *key, const char *hardwar
         *value = match->value;
         value->quality = (panel_quality_t)quality;
         if (value->kind == PANEL_VALUE_LOGICAL) {
+            value->logical_total = match->total;
             memset(value->value.logical, LOGICAL_MISSING, sizeof(value->value.logical));
             for (size_t index = 0; index < count && offset + index < match->total; ++index)
                 value->value.logical[index] = match->logical[offset + index];

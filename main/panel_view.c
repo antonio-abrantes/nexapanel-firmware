@@ -11,15 +11,18 @@
 #define CLOCK_TIME_CHARS 8
 #define LOAD_HIGH 75
 #define LOAD_CRITICAL 90
+#define CPU_THERMAL_WARNING_MARGIN 5
+#define CPU_THERMAL_RECOVERY_MARGIN 8
 
 typedef struct {
     const panel_widget_t *model;
     lv_obj_t *primary, *secondary, *indicator;
     char primary_text[160], secondary_text[104], feedback[36];
-    uint8_t cores[32];
+    uint8_t cores[32], displayed_cores;
     uint32_t accent;
     int16_t level;
-    bool utilization, home_shortcut;
+    bool cpu_temperature;
+    bool utilization, home_shortcut, thermal_warning;
 } widget_view_t;
 
 typedef struct {
@@ -140,7 +143,7 @@ static void draw_cores(lv_event_t *event) {
     lv_area_t strip;
     lv_obj_get_coords(object, &strip);
     const int width = lv_area_get_width(&strip);
-    const int count = item->model->count;
+    const int count = item->displayed_cores;
     lv_draw_rect_dsc_t block;
     lv_draw_rect_dsc_init(&block);
     block.radius = 2;
@@ -150,14 +153,17 @@ static void draw_cores(lv_event_t *event) {
         int x2 = strip.x1 + ((i + 1) * width) / count - 1;
         if (x2 < x1) continue;
         if (x2 > x1 + 2) --x2;
-        block.bg_color = lv_color_hex(PANEL_THEME_TRACK);
+        const uint8_t load = item->cores[i];
+        block.bg_color = lv_color_hex(load == UINT8_MAX ? PANEL_THEME_TRACK : PANEL_THEME_CYAN);
         lv_area_t area = {.x1 = x1, .y1 = strip.y1, .x2 = x2, .y2 = strip.y2};
         lv_draw_rect(lv_event_get_layer(event), &block, &area);
-        const uint8_t load = item->cores[i];
-        if (load == UINT8_MAX) continue;
-        int height = lv_area_get_height(&strip);
-        area.y1 = area.y2 - (height - 1) * load / 100;
-        block.bg_color = lv_color_hex(load_color(load, item->accent));
+        if (load == UINT8_MAX || load == 0) continue;
+        if (x2 - x1 >= 3) { ++area.x1; --area.x2; }
+        const int height = lv_area_get_height(&strip) - 2;
+        if (height <= 0) continue;
+        --area.y2;
+        area.y1 = area.y2 + 1 - (height * load + 99) / 100;
+        block.bg_color = lv_color_hex(PANEL_THEME_YELLOW);
         lv_draw_rect(lv_event_get_layer(event), &block, &area);
     }
 }
@@ -423,6 +429,8 @@ static bool render_widget(page_view_t *page, widget_view_t *item) {
     const uint32_t foreground = color(w->foreground, PANEL_THEME_TEXT);
     item->accent = widget_accent(page, item);
     item->home_shortcut = page->built_in && page->home && w->kind == PANEL_WIDGET_BUTTON && w->target;
+    item->cpu_temperature = page->built_in && w->kind == PANEL_WIDGET_METRIC &&
+        !strcmp(panel_snapshot_text(page->snapshot, w->binding.metric), "cpu.package.temperature.celsius");
     lv_obj_t *card = box(page->layer, w->x, w->y - PANEL_CONTENT_TOP, w->width, w->height);
     if (!card) return false;
     if (w->kind != PANEL_WIDGET_TEXT || w->background != PANEL_DEFAULT_PAINT) {
@@ -440,6 +448,7 @@ static bool render_widget(page_view_t *page, widget_view_t *item) {
         item->indicator = box(card, 5, w->height / 2, w->width - 10, w->height / 2 - 3);
         if (!item->primary || !item->indicator) return false;
         memset(item->cores, UINT8_MAX, sizeof(item->cores));
+        item->displayed_cores = page->built_in && w->count > 8 ? 8 : w->count;
         lv_obj_add_event_cb(item->indicator, draw_cores, LV_EVENT_DRAW_MAIN, item);
     } else if (w->kind == PANEL_WIDGET_BUTTON) {
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
@@ -466,7 +475,8 @@ static bool render_widget(page_view_t *page, widget_view_t *item) {
             update_label(item->primary, item->primary_text, sizeof(item->primary_text), caption);
         }
     } else {
-        item->secondary = label(card, 6, 3, w->width - 12, false, item->accent, 1);
+        const uint32_t caption_color = w->kind == PANEL_WIDGET_METRIC ? color(w->foreground, item->accent) : item->accent;
+        item->secondary = label(card, 6, 3, w->width - 12, false, caption_color, 1);
         item->primary = label(card, 6, w->height >= 40 ? 20 : 16, w->width - 12, false, foreground, w->font);
         if (!item->primary || !item->secondary) return false;
         update_label(item->secondary, item->secondary_text, sizeof(item->secondary_text), caption);
@@ -629,21 +639,59 @@ static void refresh_item(page_view_t *page, widget_view_t *item, int64_t now, bo
     } else {
         panel_value_t sample;
         panel_metrics_read(s, w, now, &sample);
+        bool thermal_warning = false;
+        if (item->cpu_temperature) {
+            double tj_max = 0;
+            if (sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_NUMBER) {
+                panel_value_t limit;
+                panel_metrics_lookup("pc-monitor", "cpu.package.tjmax.celsius", now, &limit);
+                if (limit.quality == PANEL_DATA_FRESH && limit.kind == PANEL_VALUE_NUMBER &&
+                    limit.value.number >= 1 && limit.value.number <= 150)
+                    tj_max = limit.value.number;
+            }
+            if (sample.quality != PANEL_DATA_FRESH) {
+                panel_value_t average;
+                panel_metrics_lookup("pc-monitor", "cpu.cores.average.temperature.celsius", now, &average);
+                if (average.quality == PANEL_DATA_FRESH && average.kind == PANEL_VALUE_NUMBER) {
+                    sample = average;
+                    caption = "Temp. média CPU";
+                }
+            }
+            panel_value_t headroom;
+            panel_metrics_lookup("pc-monitor", "cpu.thermal.headroom.celsius", now, &headroom);
+            const bool has_headroom = headroom.quality == PANEL_DATA_FRESH && headroom.kind == PANEL_VALUE_NUMBER;
+            if (sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_NUMBER &&
+                (has_headroom || tj_max > 0)) {
+                double margin = has_headroom ? headroom.value.number : tj_max - sample.value.number;
+                if (tj_max > 0) margin = LV_MIN(margin, tj_max - sample.value.number);
+                thermal_warning = margin <= CPU_THERMAL_WARNING_MARGIN ||
+                    (item->thermal_warning && margin < CPU_THERMAL_RECOVERY_MARGIN);
+            }
+            item->thermal_warning = thermal_warning;
+            update_label(item->secondary, item->secondary_text, sizeof(item->secondary_text), caption);
+        }
         if (w->kind == PANEL_WIDGET_CORE_STRIP) {
             uint8_t values[32];
             memset(values, UINT8_MAX, sizeof(values));
             if (sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_LOGICAL)
                 memcpy(values, sample.value.logical, sizeof(values));
-            if (memcmp(item->cores, values, sizeof(values))) {
+            unsigned count = w->count;
+            if (page->built_in) {
+                count = item->displayed_cores;
+                if (sample.quality == PANEL_DATA_FRESH && sample.logical_total)
+                    count = LV_MIN(sample.logical_total, w->count);
+            }
+            if (count != item->displayed_cores || memcmp(item->cores, values, sizeof(values))) {
                 memcpy(item->cores, values, sizeof(values));
+                item->displayed_cores = count;
                 lv_obj_invalidate(item->indicator);
             }
             unsigned available = 0;
-            for (unsigned i = 0; i < w->count; ++i) available += values[i] != UINT8_MAX;
+            for (unsigned i = 0; i < count; ++i) available += values[i] != UINT8_MAX;
             const char *state = sample.quality == PANEL_DATA_STALE ? "  ·  Desatualizado" :
-                !available ? "  ·  Indisponível" : available < w->count ? "  ·  Parcial" : "";
+                !available ? "  ·  Indisponível" : available < count ? "  ·  Parcial" : "";
             snprintf(text, sizeof(text), "%s  %u–%u%s", caption, (unsigned)w->offset + 1,
-                (unsigned)w->offset + w->count, state);
+                (unsigned)w->offset + count, state);
         } else {
             if (w->kind == PANEL_WIDGET_PROGRESS && sample.quality == PANEL_DATA_FRESH && sample.kind != PANEL_VALUE_NUMBER)
                 sample.quality = PANEL_DATA_MISSING;
@@ -654,7 +702,7 @@ static void refresh_item(page_view_t *page, widget_view_t *item, int64_t now, bo
             else {
                 const uint32_t rgb = sample.quality == PANEL_DATA_FRESH ? item->accent :
                     sample.quality == PANEL_DATA_STALE ? PANEL_THEME_GOLD : PANEL_THEME_DISABLED;
-                paint_label(item->primary, color(w->foreground, rgb));
+                paint_label(item->primary, thermal_warning ? PANEL_THEME_RED : color(w->foreground, rgb));
             }
         }
     }

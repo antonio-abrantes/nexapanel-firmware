@@ -134,6 +134,30 @@
       "hardwareId": true,
       "sensorId": true
     },
+    "cpu.cores.average.temperature.celsius": {
+      "type": "number",
+      "unit": "°C",
+      "scope": "cpu_package",
+      "capability": "temperature",
+      "hardwareId": true,
+      "sensorId": true
+    },
+    "cpu.thermal.headroom.celsius": {
+      "type": "number",
+      "unit": "°C",
+      "scope": "cpu_package",
+      "capability": "temperature",
+      "hardwareId": true,
+      "sensorId": true
+    },
+    "cpu.package.tjmax.celsius": {
+      "type": "number",
+      "unit": "°C",
+      "scope": "cpu_package",
+      "capability": "temperature",
+      "hardwareId": true,
+      "sensorId": true
+    },
     "gpu.temperature.celsius": {
       "type": "number",
       "unit": "°C",

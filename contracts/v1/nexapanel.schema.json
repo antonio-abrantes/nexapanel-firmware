@@ -1247,6 +1247,21 @@
         "layoutModes": {
           "type": "boolean"
         },
+        "computerMonitor": {
+          "type": "boolean"
+        },
+        "computerTemperatures": {
+          "type": "boolean"
+        },
+        "computerAverageTemperature": {
+          "type": "boolean"
+        },
+        "computerThermalHeadroom": {
+          "type": "boolean"
+        },
+        "computerTjMax": {
+          "type": "boolean"
+        },
         "actionSwitches": {
           "type": "boolean"
         }
@@ -1289,6 +1304,12 @@
     "Welcome": {
       "type": "object",
       "properties": {
+        "cpuThermalMetrics": {
+          "type": "boolean"
+        },
+        "cpuTjMax": {
+          "type": "boolean"
+        },
         "heartbeatIntervalMs": {
           "type": "integer",
           "minimum": 1000,

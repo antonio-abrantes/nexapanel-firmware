@@ -388,6 +388,11 @@ static bool send_hello(void) {
     cJSON_AddBoolToObject(capabilities, "touch", true);
     cJSON_AddBoolToObject(capabilities, "snapshots", true);
     cJSON_AddBoolToObject(capabilities, "layoutModes", true);
+    cJSON_AddBoolToObject(capabilities, "computerMonitor", true);
+    cJSON_AddBoolToObject(capabilities, "computerTemperatures", true);
+    cJSON_AddBoolToObject(capabilities, "computerAverageTemperature", true);
+    cJSON_AddBoolToObject(capabilities, "computerThermalHeadroom", true);
+    cJSON_AddBoolToObject(capabilities, "computerTjMax", true);
     cJSON_AddBoolToObject(capabilities, "actionSwitches", true);
     cJSON_AddBoolToObject(capabilities, "progressArc", true);
     cJSON_AddBoolToObject(capabilities, "logicalCpu", true);

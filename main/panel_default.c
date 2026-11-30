@@ -4,10 +4,14 @@
 #define RECT(x, y, w, h) "\"rect\":{\"x\":" #x ",\"y\":" #y ",\"width\":" #w ",\"height\":" #h "},"
 #define WIDGET(id, kind, x, y, w, h) "{\"id\":\"" id "\",\"kind\":\"" kind "\"," RECT(x, y, w, h)
 #define PROPS(text) "\"props\":" text "}"
+#define PC_METRIC(key, origin) "\"binding\":{\"sourceId\":\"pc-monitor\",\"metric\":\"" key "\"" origin "},"
+#define GPU_ADAPTER ",\"hardwareId\":\"primary\""
+#define GPU_SENSOR(key) GPU_ADAPTER ",\"sensorId\":\"" key "\""
 #define LINK(id, text, x, y, symbol, target) WIDGET(id, "button", x, y, 148, 76) \
     PROPS("{\"label\":\"" text "\",\"icon\":\"" symbol "\",\"targetPageId\":\"" target "\"}")
-#define ARC(id, text, x) WIDGET(id, "progress", x, 28, 96, 76) \
+#define ARC(id, text, x, key, origin) WIDGET(id, "progress", x, 28, 96, 76) \
     "\"style\":{\"font\":\"large\"}," \
+    PC_METRIC(key, origin) \
     PROPS("{\"label\":\"" text "\",\"variant\":\"arc\",\"unit\":\"%\"}")
 #define PAGE(id, title) "{\"id\":\"" id "\",\"title\":\"" title "\",\"widgets\":["
 
@@ -22,13 +26,19 @@ static const char layout[] =
         LINK("clock-link", "Relógio", 164, 116, "clock", "clock")
     "]},"
     PAGE("computer", "Computador")
-        ARC("cpu", "CPU", 8) "," ARC("gpu", "GPU", 112) "," ARC("mem", "MEM", 216) ","
+        ARC("cpu", "CPU", 8, "cpu.total.percent", "") ","
+        ARC("gpu", "GPU", 112, "gpu.total.percent", GPU_ADAPTER) ","
+        ARC("mem", "MEM", 216, "memory.used.percent", "") ","
         WIDGET("cores", "core_strip", 8, 108, 304, 32)
-            PROPS("{\"label\":\"CPU lógica\",\"offset\":0,\"count\":8}") ","
-        WIDGET("temp", "metric", 8, 144, 148, 48)
-            PROPS("{\"label\":\"TEMP CPU\",\"unit\":\"°C\",\"decimals\":1}") ","
-        WIDGET("power", "metric", 164, 144, 148, 48)
-            PROPS("{\"label\":\"POTÊNCIA CPU\",\"unit\":\"W\",\"decimals\":1}")
+            PC_METRIC("cpu.logical.load", "")
+            PROPS("{\"label\":\"CPU lógica\",\"offset\":0,\"count\":32}") ","
+        WIDGET("cpu-temp", "metric", 8, 144, 148, 48)
+            PC_METRIC("cpu.package.temperature.celsius", ",\"hardwareId\":\"package\",\"sensorId\":\"temperature\"")
+            "\"style\":{\"fg\":\"#FFE36E\"},"
+            PROPS("{\"label\":\"Temperatura CPU\",\"unit\":\"°C\",\"decimals\":1}") ","
+        WIDGET("gpu-temp", "metric", 164, 144, 148, 48)
+            PC_METRIC("gpu.temperature.celsius", GPU_SENSOR("temperature"))
+            PROPS("{\"label\":\"Temperatura GPU\",\"unit\":\"°C\",\"decimals\":1}")
     "]},"
     PAGE("automation", "Automações")
         WIDGET("availability", "status", 8, 32, 304, 62)

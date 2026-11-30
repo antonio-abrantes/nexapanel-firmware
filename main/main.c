@@ -735,6 +735,7 @@ static void draw_chrome(lv_obj_t *screen, int y, int height, lv_border_side_t se
 static void init_ui(void) {
     lv_obj_t *screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_hex(PANEL_THEME_BACKGROUND), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(screen, lv_color_hex(PANEL_THEME_TEXT), 0);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
     draw_chrome(screen, 0, PANEL_CONTENT_TOP, LV_BORDER_SIDE_BOTTOM);

@@ -9,6 +9,7 @@ typedef enum { PANEL_VALUE_NUMBER, PANEL_VALUE_FLAG, PANEL_VALUE_TEXT, PANEL_VAL
 typedef struct {
     panel_quality_t quality;
     panel_value_kind_t kind;
+    uint16_t logical_total;
     char unit[25];
     union {
         double number;
