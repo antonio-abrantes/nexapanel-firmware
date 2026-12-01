@@ -1,10 +1,11 @@
 menu "NexaPanel"
 
 config NEXAPANEL_SETUP_PASSWORD
-    string "Senha temporaria do setup Wi-Fi (8 a 16 caracteres)"
+    string "Senha temporaria do setup Wi-Fi (vazia para gerar no boot)"
     default "nexa1234"
     help
-        Senha fixa do ponto de acesso de configuracao nesta etapa de desenvolvimento.
+        Use de 8 a 16 caracteres para uma senha fixa de desenvolvimento.
+        Quando vazia, o painel gera uma senha no boot e a exibe ao abrir o setup.
         Nao e a senha da rede domestica nem a credencial de pareamento.
 
 config NEXAPANEL_SETUP_TIMEOUT_SECONDS

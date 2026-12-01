@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include "bootloader_random.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -68,7 +69,7 @@ static bool applying;
 static panel_setup_submission_t pending_submission;
 static char stable_device_id[32];
 static char setup_ssid[33];
-static char setup_password[17];
+static char setup_password[17], boot_setup_password[17];
 static char detail[80];
 static int64_t setup_deadline;
 static int64_t apply_at;
@@ -394,13 +395,15 @@ static void open_setup(void) {
     if (setup_active) stop_setup();
     stop_wifi();
     ESP_LOGI(TAG, "Abrindo setup Wi-Fi");
-    size_t password_length = strlen(CONFIG_NEXAPANEL_SETUP_PASSWORD);
+    const char *password = CONFIG_NEXAPANEL_SETUP_PASSWORD[0] ?
+        CONFIG_NEXAPANEL_SETUP_PASSWORD : boot_setup_password;
+    size_t password_length = strlen(password);
     if (password_length < 8 || password_length >= sizeof(setup_password)) {
         network_failure("senha setup", ESP_ERR_INVALID_ARG);
         stop_setup();
         return;
     }
-    memcpy(setup_password, CONFIG_NEXAPANEL_SETUP_PASSWORD, password_length + 1);
+    memcpy(setup_password, password, password_length + 1);
     wifi_config_t wifi = {0};
     size_t ssid_length = strnlen(setup_ssid, sizeof(setup_ssid));
     if (ssid_length == 0 || ssid_length > sizeof(wifi.ap.ssid)) {
@@ -655,6 +658,11 @@ esp_err_t panel_connectivity_start(panel_snapshot_restore_t restore) {
     err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return network_failure("event loop", err);
     if (!esp_netif_create_default_wifi_sta() || !esp_netif_create_default_wifi_ap()) return network_failure("interfaces", ESP_ERR_NO_MEM);
+    if (!CONFIG_NEXAPANEL_SETUP_PASSWORD[0]) {
+        bootloader_random_enable();
+        panel_client_random_hex(boot_setup_password, (sizeof(boot_setup_password) - 1) / 2);
+        bootloader_random_disable();
+    }
     wifi_init_config_t wifi_config = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&wifi_config);
     if (err != ESP_OK) return network_failure("driver", err);
