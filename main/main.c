@@ -27,6 +27,7 @@
 
 #define AUTO_INTERVAL_MS 10000
 #define IDLE_AFTER_TOUCH_MS 30000
+#define ACTION_ERROR_NOTICE_MS 3000
 
 static const char *TAG = "cyd-panel";
 static lv_display_t *display;
@@ -61,12 +62,16 @@ static bool backlight_pwm;
 static uint32_t auto_interval_ms = AUTO_INTERVAL_MS;
 static uint32_t idle_resume_ms = IDLE_AFTER_TOUCH_MS;
 static panel_snapshot_t *local_snapshot, *current_snapshot;
+static panel_snapshot_t *automation_snapshot;
+static int factory_automation_page = -1;
 static int pending_page = -1;
 static int64_t last_view_refresh_ms, action_deadline;
+static int64_t action_notice_until;
 static panel_action_request_t current_action;
-static uint16_t action_widget;
+static bool action_on_page;
 static bool action_confirmation_pending;
 static lv_obj_t *action_overlay;
+static lv_obj_t *action_notice, *action_notice_label;
 static char action_label[PANEL_TEXT_BYTES + 1];
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
 static lv_obj_t *diagnostic_coordinates;
@@ -192,8 +197,17 @@ static int layout_page_count(const panel_snapshot_t *snapshot) {
     return built_in_count(snapshot) + (snapshot->layout_mode == PANEL_LAYOUT_FACTORY ? 0 : snapshot->page_count);
 }
 
+static bool is_factory_automation_page(const panel_snapshot_t *snapshot, int index) {
+    return snapshot && index == factory_automation_page &&
+        (snapshot == local_snapshot || index < built_in_count(snapshot));
+}
+
 static panel_snapshot_t *page_source(panel_snapshot_t *snapshot, int *index) {
     if (*index < 0 || *index >= layout_page_count(snapshot)) return NULL;
+    if (automation_snapshot && automation_snapshot->widget_count && is_factory_automation_page(snapshot, *index)) {
+        *index = 0;
+        return automation_snapshot;
+    }
     const int count = built_in_count(snapshot);
     if (*index < count) return local_snapshot;
     *index -= count;
@@ -201,6 +215,20 @@ static panel_snapshot_t *page_source(panel_snapshot_t *snapshot, int *index) {
 }
 
 static void open_action_dialog(bool confirm);
+
+static void hide_action_notice(void) {
+    if (action_notice) lv_obj_add_flag(action_notice, LV_OBJ_FLAG_HIDDEN);
+    action_notice_until = 0;
+}
+
+static void show_action_notice(const char *message, bool error) {
+    if (!action_notice) return;
+    lv_obj_set_style_border_color(action_notice, lv_color_hex(error ? PANEL_THEME_RED : PANEL_THEME_BORDER), 0);
+    lv_obj_set_style_text_color(action_notice_label, lv_color_hex(error ? PANEL_THEME_RED : PANEL_THEME_TEXT), 0);
+    lv_label_set_text(action_notice_label, message);
+    lv_obj_remove_flag(action_notice, LV_OBJ_FLAG_HIDDEN);
+    action_notice_until = error ? now_ms() + ACTION_ERROR_NOTICE_MS : 0;
+}
 
 static void close_action_dialog(void) {
     if (action_overlay) lv_obj_delete(action_overlay);
@@ -212,10 +240,10 @@ static void send_current_action(void) {
     close_action_dialog();
     if (panel_connectivity_send_action(&current_action)) {
         action_deadline = now_ms() + 35000;
-        panel_view_action_feedback(action_widget, "Aguardando");
+        show_action_notice("Executando ação…", false);
     } else {
         action_deadline = 0;
-        panel_view_action_feedback(action_widget, "Indisponível");
+        show_action_notice("Ação indisponível", true);
     }
 }
 
@@ -232,7 +260,7 @@ static void widget_clicked(const panel_widget_t *widget) {
     }
     if (!widget->action || action_deadline) return;
     if (snapshot == local_snapshot || network_status.state != PANEL_NETWORK_CONNECTED) {
-        panel_view_action_feedback(widget->id, "Indisponível");
+        show_action_notice("Servidor desconectado", true);
         return;
     }
     current_action = (panel_action_request_t){
@@ -242,8 +270,9 @@ static void widget_clicked(const panel_widget_t *widget) {
     panel_client_random_hex(current_action.request_id, 16);
     snprintf(current_action.action_id, sizeof(current_action.action_id), "%s", panel_snapshot_text(snapshot, widget->action));
     snprintf(action_label, sizeof(action_label), "%s", panel_snapshot_text(snapshot, widget->text));
-    action_widget = widget->id;
+    action_on_page = true;
     if (widget->action_switch) {
+        hide_action_notice();
         action_deadline = last_interaction_ms + 15000;
         open_action_dialog(false);
     } else {
@@ -266,7 +295,7 @@ static void show_mode(void) {
 static void update_page_state(panel_snapshot_t *snapshot, uint8_t index) {
     if (action_overlay) action_deadline = 0;
     close_action_dialog();
-    action_widget = 0;
+    action_on_page = false;
     current_snapshot = snapshot;
     page_index = index;
     int local_index = index;
@@ -347,7 +376,13 @@ static void cancel_action_cb(lv_event_t *event) {
     close_action_dialog();
     action_deadline = 0;
     last_interaction_ms = now_ms();
-    panel_view_action_feedback(action_widget, "");
+    hide_action_notice();
+}
+
+static void dismiss_action_notice_cb(lv_event_t *event) {
+    if (touch_swiping || touch_cancelled) return;
+    last_interaction_ms = now_ms();
+    hide_action_notice();
 }
 
 static void submit_action_cb(lv_event_t *event) {
@@ -495,6 +530,7 @@ static void update_network_ui(void) {
         else lv_obj_remove_flag(network_slash, LV_OBJ_FLAG_HIDDEN);
     }
     if (network_status.setup_active && !setup_overlay) {
+        hide_action_notice();
         if (action_overlay) {
             close_action_dialog();
             action_deadline = 0;
@@ -536,6 +572,28 @@ static void update_network_ui(void) {
     }
 }
 
+static void update_automations(uint32_t generation) {
+    panel_snapshot_t *previous = automation_snapshot;
+    panel_snapshot_t *candidate = panel_connectivity_take_automations();
+    if (candidate && candidate->generation != generation) {
+        panel_snapshot_free(candidate);
+        candidate = NULL;
+    }
+    if (!candidate && (!previous || previous->generation == generation)) return;
+    automation_snapshot = candidate;
+    if (is_factory_automation_page(current_snapshot, page_index) && !show_page(current_snapshot, page_index)) {
+        if (previous && previous->generation == generation) {
+            automation_snapshot = previous;
+            panel_snapshot_free(candidate);
+            return;
+        }
+        panel_view_clear();
+        show_page(current_snapshot, layout_home(current_snapshot));
+    }
+    if (candidate) panel_connectivity_apply_automations(candidate);
+    panel_snapshot_free(previous);
+}
+
 static void update_snapshot(void) {
     if (!network_started || setup_overlay || touch_prev) return;
     uint32_t generation;
@@ -547,16 +605,19 @@ static void update_snapshot(void) {
         panel_snapshot_free(previous);
         pending_page = -1;
         action_deadline = 0;
+        hide_action_notice();
         if (local_snapshot) show_page(local_snapshot, local_snapshot->home);
     }
+    update_automations(generation);
     if (!candidate) return;
     panel_snapshot_t *previous = current_snapshot;
     int index = layout_home(candidate);
     if (previous && candidate->layout_mode != PANEL_LAYOUT_FACTORY) {
         int previous_index = page_index;
         const panel_snapshot_t *previous_source = page_source(previous, &previous_index);
-        if (previous_source == local_snapshot && built_in_count(candidate)) {
-            index = previous_index;
+        if (previous_source && (previous_source == local_snapshot || previous_source == automation_snapshot) &&
+            built_in_count(candidate)) {
+            index = page_index;
         } else if (previous_source && previous_source != local_snapshot &&
                    !strcmp(previous_source->reference.profile_id, candidate->reference.profile_id)) {
             const char *id = panel_snapshot_text(previous_source, previous_source->pages[previous_index].id);
@@ -577,6 +638,7 @@ static void update_snapshot(void) {
     update_page_state(candidate, index);
     pending_page = -1;
     action_deadline = 0;
+    hide_action_notice();
     last_interaction_ms = now_ms();
     if (previous != local_snapshot) panel_snapshot_free(previous);
     lv_refr_now(display);
@@ -587,51 +649,53 @@ static void update_snapshot(void) {
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
 
-static const char *action_feedback(const char *status, const char *code) {
-    if (!strcmp(code, "stale_revision")) return "Config. alterada";
-    if (!strcmp(status, "confirmed_by_destination")) return "Confirmado";
-    if (!strcmp(status, "accepted")) return "Aceito";
-    if (!strcmp(status, "executing")) return "Executando…";
-    if (!strcmp(status, "partial")) return "Parcial";
-    if (!strcmp(status, "expired")) return "Expirado";
-    if (!strcmp(status, "uncertain")) return "Sem confirmação";
-    if (!strcmp(status, "failed")) return "Falha";
-    return "Indisponível";
+static const char *action_error(const panel_action_result_t *result) {
+    if (!strcmp(result->code, "stale_revision")) return "Configuração da ação alterada";
+    if (!strcmp(result->status, "confirmed_by_destination") || !strcmp(result->status, "accepted")) return NULL;
+    if (!strcmp(result->status, "partial")) return "Ação parcialmente executada";
+    if (!strcmp(result->status, "expired")) return "Confirmação expirada";
+    if (!strcmp(result->status, "uncertain")) return "Ação não confirmada";
+    if (!strcmp(result->status, "failed")) return "Falha ao executar a ação";
+    return "Ação indisponível";
 }
 
 static void update_action(int64_t now, bool online) {
     panel_action_result_t result;
     bool available = panel_connectivity_take_action_result(&result);
     if (!action_deadline) return;
-    const char *feedback = NULL;
-    bool terminal = true;
-    if (!online || now >= action_deadline) {
-        feedback = action_overlay ? "Expirado" : "Sem confirmação";
-    } else if (available && !strcmp(result.request_id, current_action.request_id) &&
-        !strcmp(result.action_id, current_action.action_id) &&
-        panel_snapshot_same(&result.reference, &current_action.reference)) {
-        if (!strcmp(result.status, "confirmation_required") && action_widget) {
-            snprintf(current_action.confirmation_id, sizeof(current_action.confirmation_id), "%s", result.confirmation_id);
-            action_deadline = now + 12000;
-            open_action_dialog(true);
-            return;
+    const char *error = NULL;
+    if (!online) {
+        error = "Conexão perdida com o servidor";
+    } else if (now >= action_deadline) {
+        error = action_overlay ? "Confirmação expirada" : "Ação não confirmada";
+    } else {
+        if (!available || strcmp(result.request_id, current_action.request_id) ||
+            strcmp(result.action_id, current_action.action_id) ||
+            !panel_snapshot_same(&result.reference, &current_action.reference)) return;
+        if (!strcmp(result.status, "executing")) return;
+        if (!strcmp(result.status, "confirmation_required")) {
+            if (action_on_page) {
+                snprintf(current_action.confirmation_id, sizeof(current_action.confirmation_id), "%s", result.confirmation_id);
+                action_deadline = now + 12000;
+                hide_action_notice();
+                open_action_dialog(true);
+                return;
+            }
+        } else {
+            error = action_error(&result);
         }
-        feedback = action_feedback(result.status, result.code);
-        terminal = strcmp(result.status, "executing") != 0;
     }
-    if (feedback) {
-        if (action_widget) panel_view_action_feedback(action_widget, feedback);
-        if (terminal) {
-            action_deadline = 0;
-            close_action_dialog();
-        }
-    }
+    action_deadline = 0;
+    close_action_dialog();
+    if (error) show_action_notice(error, true);
+    else hide_action_notice();
 }
 
 static void tick_pages(void) {
     if (setup_overlay || !current_snapshot) return;
     int64_t now = now_ms();
     bool online = network_status.state == PANEL_NETWORK_CONNECTED;
+    if (action_notice_until && now >= action_notice_until) hide_action_notice();
     update_action(now, online);
     if (pending_page >= 0) {
         if (pending_page != page_index) show_page(current_snapshot, pending_page);
@@ -736,6 +800,23 @@ static void draw_chrome(lv_obj_t *screen, int y, int height, lv_border_side_t se
     lv_obj_set_style_border_color(bar, lv_color_hex(PANEL_THEME_BORDER), 0);
 }
 
+static void init_action_notice(lv_obj_t *screen) {
+    action_notice = lv_obj_create(screen);
+    lv_obj_remove_style_all(action_notice);
+    lv_obj_remove_flag(action_notice, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(action_notice, 8, PANEL_CONTENT_END - 44);
+    lv_obj_set_size(action_notice, LCD_W - 16, 40);
+    panel_theme_card(action_notice, lv_color_hex(PANEL_THEME_CHROME), lv_color_hex(PANEL_THEME_BORDER));
+    action_notice_label = lv_label_create(action_notice);
+    lv_obj_set_width(action_notice_label, LCD_W - 82);
+    lv_obj_set_style_text_font(action_notice_label, &panel_font_14, 0);
+    lv_label_set_long_mode(action_notice_label, LV_LABEL_LONG_DOT);
+    lv_obj_align(action_notice_label, LV_ALIGN_LEFT_MID, 10, 0);
+    button_at(action_notice, LV_SYMBOL_CLOSE, LCD_W - 58, 1, 40,
+              PANEL_THEME_MUTED, false, dismiss_action_notice_cb, NULL);
+    hide_action_notice();
+}
+
 static void init_ui(void) {
     lv_obj_t *screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_hex(PANEL_THEME_BACKGROUND), 0);
@@ -755,8 +836,12 @@ static void init_ui(void) {
     button_at(screen, LV_SYMBOL_WIFI " Wi-Fi", 205, 201, 67, PANEL_THEME_CYAN, false, network_button_cb, NULL);
     button_at(screen, LV_SYMBOL_RIGHT, 276, 201, 40, PANEL_THEME_MUTED, false, next_cb, NULL);
     init_network_indicator(screen);
+    init_action_notice(screen);
     local_snapshot = panel_snapshot_default();
-    if (local_snapshot) show_page(local_snapshot, local_snapshot->home);
+    if (local_snapshot) {
+        factory_automation_page = panel_snapshot_find_page(local_snapshot, "automation");
+        show_page(local_snapshot, local_snapshot->home);
+    }
 }
 
 static void tick_cb(void *arg) { lv_tick_inc(2); }

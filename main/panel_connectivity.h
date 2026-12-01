@@ -42,6 +42,8 @@ esp_err_t panel_connectivity_open_setup(void);
 esp_err_t panel_connectivity_cancel_setup(void);
 esp_err_t panel_connectivity_set_autorotate(bool enabled);
 panel_snapshot_t *panel_connectivity_take_snapshot(uint32_t *generation);
+panel_snapshot_t *panel_connectivity_take_automations(void);
+void panel_connectivity_apply_automations(const panel_snapshot_t *snapshot);
 esp_err_t panel_connectivity_snapshot_commit(const panel_snapshot_t *snapshot);
 void panel_connectivity_snapshot_result(const panel_snapshot_t *snapshot, const char *error);
 bool panel_connectivity_send_action(const panel_action_request_t *request);

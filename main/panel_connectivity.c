@@ -44,6 +44,10 @@ static panel_connectivity_status_t public_status;
 static panel_snapshot_reference_t pending_snapshot;
 static bool snapshot_pending;
 static panel_snapshot_t *staged_snapshot;
+static panel_snapshot_reference_t pending_automations, applied_automations;
+static bool automations_pending;
+static int64_t automations_retry_at;
+static panel_snapshot_t *staged_automations;
 static panel_snapshot_slot_t staged_slot;
 static bool snapshot_busy;
 static SemaphoreHandle_t snapshot_guard;
@@ -100,7 +104,11 @@ static void invalidate_snapshots(void) {
     portENTER_CRITICAL(&status_lock);
     ++snapshot_generation;
     panel_snapshot_t *discarded = staged_snapshot;
+    panel_snapshot_t *discarded_automations = staged_automations;
     staged_snapshot = NULL;
+    staged_automations = NULL;
+    automations_pending = false;
+    applied_automations = (panel_snapshot_reference_t){0};
     snapshot_busy = false;
     snapshot_pending = report_pending = action_request_pending = action_result_pending = false;
     pc_request_pending = pc_result_pending = false;
@@ -109,6 +117,7 @@ static void invalidate_snapshots(void) {
     panel_snapshot_cache_select(NULL);
     xSemaphoreGive(snapshot_guard);
     panel_snapshot_free(discarded);
+    panel_snapshot_free(discarded_automations);
 }
 
 static void publish(panel_network_state_t state) {
@@ -128,14 +137,22 @@ static void publish(panel_network_state_t state) {
     snprintf(status.detail, sizeof(status.detail), "%s", detail);
     portENTER_CRITICAL(&status_lock);
     public_status = status;
-    if (state != PANEL_NETWORK_CONNECTED) snapshot_pending = action_request_pending = pc_request_pending = false;
+    if (state != PANEL_NETWORK_CONNECTED)
+        snapshot_pending = automations_pending = action_request_pending = pc_request_pending = false;
     portEXIT_CRITICAL(&status_lock);
 }
 
 static void snapshot_available(const panel_snapshot_reference_t *reference) {
     portENTER_CRITICAL(&status_lock);
-    pending_snapshot = *reference;
-    snapshot_pending = true;
+    const char prefix[] = "layout-automation-";
+    if (strncmp(reference->profile_id, prefix, sizeof(prefix) - 1) == 0) {
+        pending_automations = *reference;
+        automations_pending = true;
+        automations_retry_at = 0;
+    } else {
+        pending_snapshot = *reference;
+        snapshot_pending = true;
+    }
     portEXIT_CRITICAL(&status_lock);
 }
 
@@ -146,6 +163,20 @@ panel_snapshot_t *panel_connectivity_take_snapshot(uint32_t *generation) {
     staged_snapshot = NULL;
     portEXIT_CRITICAL(&status_lock);
     return snapshot;
+}
+
+panel_snapshot_t *panel_connectivity_take_automations(void) {
+    portENTER_CRITICAL(&status_lock);
+    panel_snapshot_t *snapshot = staged_automations;
+    staged_automations = NULL;
+    portEXIT_CRITICAL(&status_lock);
+    return snapshot;
+}
+
+void panel_connectivity_apply_automations(const panel_snapshot_t *snapshot) {
+    portENTER_CRITICAL(&status_lock);
+    if (snapshot->generation == snapshot_generation) applied_automations = snapshot->reference;
+    portEXIT_CRITICAL(&status_lock);
 }
 
 esp_err_t panel_connectivity_snapshot_commit(const panel_snapshot_t *snapshot) {
@@ -175,7 +206,8 @@ void panel_connectivity_snapshot_result(const panel_snapshot_t *snapshot, const 
 bool panel_connectivity_send_action(const panel_action_request_t *request) {
     portENTER_CRITICAL(&status_lock);
     bool accepted = public_status.state == PANEL_NETWORK_CONNECTED && request->generation == snapshot_generation &&
-        !action_request_pending && panel_snapshot_same(&applied_snapshot, &request->reference);
+        !action_request_pending && (panel_snapshot_same(&applied_snapshot, &request->reference) ||
+            panel_snapshot_same(&applied_automations, &request->reference));
     if (accepted) {
         pending_action_request = *request;
         action_request_pending = true;
@@ -218,18 +250,23 @@ static void service_panel(void) {
     panel_action_request_t action;
     panel_pc_request_t pc;
     const char *error;
+    int64_t now = milliseconds();
     portENTER_CRITICAL(&status_lock);
-    bool download = snapshot_pending && !snapshot_busy;
+    bool automations = !snapshot_pending && automations_pending && !staged_automations && now >= automations_retry_at;
+    bool download = !snapshot_busy && (snapshot_pending || automations);
     bool notify = report_pending;
     bool send_action = action_request_pending;
     bool send_pc = pc_request_pending;
-    announced = pending_snapshot;
-    applied = applied_snapshot;
+    announced = automations ? pending_automations : pending_snapshot;
+    applied = automations ? applied_automations : applied_snapshot;
     report = report_reference;
     action = pending_action_request;
     pc = pending_pc_request;
     error = report_error;
-    if (download) snapshot_pending = false;
+    if (download) {
+        if (automations) automations_pending = false;
+        else snapshot_pending = false;
+    }
     report_pending = action_request_pending = false;
     pc_request_pending = false;
     portEXIT_CRITICAL(&status_lock);
@@ -264,14 +301,28 @@ static void service_panel(void) {
     }
     if (!download) return;
     if (panel_snapshot_same(&announced, &applied)) {
-        panel_client_snapshot_report(&announced, NULL);
+        if (!automations) panel_client_snapshot_report(&announced, NULL);
         return;
     }
     uint8_t owner[PANEL_CACHE_OWNER_BYTES];
     if (strcmp(identity.server_url, network.server_url) || !panel_snapshot_cache_owner(&identity, owner)) return;
     size_t size;
     char *body;
-    panel_snapshot_t *candidate = panel_client_snapshot_download(&announced, &body, &size, &error);
+    panel_snapshot_t *candidate = panel_client_snapshot_download(&announced, automations, &body, &size, &error);
+    if (automations) {
+        free(body);
+        int64_t retry_at = milliseconds() + 5000;
+        portENTER_CRITICAL(&status_lock);
+        if (candidate) {
+            candidate->generation = snapshot_generation;
+            staged_automations = candidate;
+        } else if (!automations_pending && strcmp(error, "revoked")) {
+            automations_pending = true;
+            automations_retry_at = retry_at;
+        }
+        portEXIT_CRITICAL(&status_lock);
+        return;
+    }
     if (!candidate) {
         ESP_LOGW(TAG, "Snapshot recusado (revisão %lu): %s", (unsigned long)announced.revision, error);
         panel_client_snapshot_report(&announced, error);

@@ -41,8 +41,8 @@ static const char layout[] =
             PROPS("{\"label\":\"Temperatura GPU\",\"unit\":\"°C\",\"decimals\":1}")
     "]},"
     PAGE("automation", "Automações")
-        WIDGET("availability", "status", 8, 32, 304, 62)
-            PROPS("{\"label\":\"Ações do servidor\"}")
+        WIDGET("availability", "text", 8, 36, 304, 120)
+            PROPS("{\"text\":\"No NexaPanel, abra Ações e toque em Mostrar em Automações.\",\"align\":\"center\"}")
     "]},"
     PAGE("media", "Mídia")
         WIDGET("player", "media", 8, 32, 304, 160)

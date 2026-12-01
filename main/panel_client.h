@@ -52,7 +52,7 @@ void panel_client_init(const panel_network_config_t *network, panel_identity_t *
 void panel_client_close(void);
 panel_client_state_t panel_client_step(bool wifi_ready, int64_t now_ms);
 void panel_client_random_hex(char *destination, size_t bytes);
-panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_t *reference,
+panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_t *reference, bool automations,
                                                  char **downloaded_body, size_t *downloaded_size, const char **error);
 bool panel_client_snapshot_report(const panel_snapshot_reference_t *reference, const char *error);
 bool panel_client_send_action(const panel_action_request_t *request);

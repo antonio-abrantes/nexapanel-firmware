@@ -516,14 +516,15 @@ static bool command_access(const cJSON *payload) {
     return true;
 }
 
-panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_t *reference,
+panel_snapshot_t *panel_client_snapshot_download(const panel_snapshot_reference_t *reference, bool automations,
                                                  char **downloaded_body, size_t *downloaded_size, const char **error) {
     *downloaded_body = NULL;
     *downloaded_size = 0;
     *error = "unavailable";
     if (!welcomed || !identity->panel_id[0] || !identity->token[0]) return NULL;
-    char url[PANEL_SERVER_URL_SIZE + PANEL_ID_SIZE + 32];
-    int length = snprintf(url, sizeof(url), "%s/api/v1/panels/%s/snapshot", configuration->server_url, identity->panel_id);
+    char url[PANEL_SERVER_URL_SIZE + PANEL_ID_SIZE + 48];
+    int length = snprintf(url, sizeof(url), "%s/api/v1/panels/%s/snapshot%s", configuration->server_url,
+                          identity->panel_id, automations ? "?view=automations" : "");
     if (length < 0 || (size_t)length >= sizeof(url)) return NULL;
     const esp_http_client_config_t config = {
         .url = url, .method = HTTP_METHOD_GET, .timeout_ms = IO_TIMEOUT_MS,
@@ -599,6 +600,7 @@ static bool connect_websocket(int64_t now) {
     snprintf(authorization, sizeof(authorization), "Bearer %s", identity->token);
     esp_transport_ws_config_t ws_config = {
         .ws_path = "/ws/v1/panels", .auth = authorization,
+        .headers = "X-NexaPanel-Factory-Automations: 1\r\n",
         .user_agent = "NexaPanel", .propagate_control_frames = true,
     };
     if (esp_transport_ws_set_config(websocket, &ws_config) != ESP_OK) return false;

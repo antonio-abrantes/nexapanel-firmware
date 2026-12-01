@@ -39,7 +39,7 @@ typedef struct {
 typedef struct {
     const panel_widget_t *model;
     lv_obj_t *primary, *secondary, *indicator;
-    char primary_text[160], secondary_text[PANEL_TEXT_BYTES + sizeof(media_idle_prefix)], feedback[36];
+    char primary_text[160], secondary_text[PANEL_TEXT_BYTES + sizeof(media_idle_prefix)];
     uint8_t cores[32], displayed_cores;
     uint32_t accent;
     int16_t level;
@@ -651,6 +651,22 @@ static bool render_widget(page_view_t *page, widget_view_t *item) {
         }
         item->primary = label(card, 4, 0, w->width - 8, true, foreground, w->font);
         if (!item->primary) return false;
+        if (w->action) {
+            const int title_height = font(w->font)->line_height;
+            const int state_height = font(1)->line_height;
+            const int rows_height = title_height + 3 + state_height;
+            const char *icon = symbol(w->icon);
+            lv_obj_set_height(item->primary, title_height);
+            lv_label_set_long_mode(item->primary, LV_LABEL_LONG_DOT);
+            lv_label_set_text_fmt(item->primary, "%s%s%s", icon, *icon ? " " : "", caption);
+            if (w->action_switch && w->height >= rows_height + 4) {
+                const int top = (w->height - rows_height) / 2;
+                lv_obj_set_y(item->primary, top);
+                item->secondary = label(card, 4, top + title_height + 3, w->width - 8, true, PANEL_THEME_MUTED, 1);
+                if (!item->secondary) return false;
+            } else lv_obj_center(item->primary);
+            return true;
+        }
         lv_label_set_long_mode(item->primary, LV_LABEL_LONG_WRAP);
         lv_obj_center(item->primary);
     } else if (w->kind == PANEL_WIDGET_MEDIA) {
@@ -912,26 +928,31 @@ static void refresh_item(page_view_t *page, widget_view_t *item, int64_t now, bo
         refresh_media(page, item, now, online);
         return;
     }
+    if (w->kind == PANEL_WIDGET_BUTTON && w->action) {
+        if (item->secondary) {
+            panel_value_t sample;
+            panel_metrics_read(s, w, now, &sample);
+            const char *state = online && sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_FLAG ?
+                (sample.value.flag ? "Ligado" : "Desligado") : "";
+            update_label(item->secondary, item->secondary_text, sizeof(item->secondary_text), state);
+        }
+        return;
+    }
     char text[sizeof(item->primary_text)];
     const char *caption = panel_snapshot_text(s, w->text);
     if (w->kind == PANEL_WIDGET_BUTTON) {
         const char *icon = symbol(w->icon);
-        const char *feedback = (w->action && !online) || (!w->action && !w->target) ?
-            "Indisponível" : item->feedback;
         const char *observed = "";
         if (w->binding.source) {
             panel_value_t sample;
             panel_metrics_read(s, w, now, &sample);
-            if (w->action_switch)
-                observed = online && sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_FLAG ?
-                    (sample.value.flag ? "Ligado" : "Desligado") : "Estado incerto";
-            else if (sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_FLAG)
+            if (sample.quality == PANEL_DATA_FRESH && sample.kind == PANEL_VALUE_FLAG)
                 observed = sample.value.flag ? "Ativo" : "Inativo";
             else if (sample.quality == PANEL_DATA_STALE) observed = "Desatualizado";
             else observed = "Sem estado";
         }
-        snprintf(text, sizeof(text), "%s%s%s%s%s%s%s", icon, *icon ? " " : "", caption,
-            *observed ? "\n" : "", observed, *feedback ? "\n" : "", feedback);
+        snprintf(text, sizeof(text), "%s%s%s%s%s%s", icon, *icon ? " " : "", caption,
+            *observed ? "\n" : "", observed, w->target ? "" : "\nIndisponível");
     } else if (w->kind == PANEL_WIDGET_CLOCK) {
         time_t current = time(NULL);
         struct tm local;
@@ -1018,13 +1039,4 @@ void panel_view_refresh(int64_t now, bool clock_ready, bool online) {
     if (!visible) return;
     if (visible->clock.time_chars[0]) refresh_clock(&visible->clock, now, clock_ready);
     for (uint8_t i = 0; i < visible->count; ++i) refresh_item(visible, &visible->items[i], now, clock_ready, online);
-}
-
-void panel_view_action_feedback(uint16_t widget_id, const char *feedback) {
-    if (!visible) return;
-    for (uint8_t i = 0; i < visible->count; ++i) {
-        widget_view_t *item = &visible->items[i];
-        if (item->model->action && item->model->id == widget_id)
-            snprintf(item->feedback, sizeof(item->feedback), "%s", feedback);
-    }
 }
