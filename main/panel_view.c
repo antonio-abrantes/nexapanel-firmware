@@ -74,17 +74,11 @@ static media_view_t *volume_drag, *pc_pending;
 static int at_least_one(int value) { return value > 0 ? value : 1; }
 
 static uint32_t color(uint32_t value, uint32_t fallback) {
-    return value == PANEL_DEFAULT_PAINT ? fallback : value;
+    return value == PANEL_DEFAULT_PAINT ? fallback : panel_theme_custom_color(value, PANEL_COLOR_TEXT);
 }
 
 static const lv_font_t *font(uint8_t value) {
-#if LV_FONT_MONTSERRAT_12
-    if (value == 1) return &panel_font_12;
-#endif
-#if LV_FONT_MONTSERRAT_20
-    if (value == 2) return &panel_font_20;
-#endif
-    return &panel_font_14;
+    return panel_theme_font(value);
 }
 
 static const char *symbol(uint8_t icon) {
@@ -114,15 +108,15 @@ static uint32_t widget_accent(const page_view_t *page, widget_view_t *item) {
 
     const char *metric = panel_snapshot_text(s, w->binding.metric);
     const char *id = page->built_in ? panel_snapshot_text(s, w->id) : "";
-    static const struct { const char *metric, *id; uint32_t accent; } usage[] = {
-        {"cpu.total.percent", "cpu", PANEL_THEME_CYAN},
-        {"gpu.total.percent", "gpu", PANEL_THEME_VIOLET},
-        {"memory.used.percent", "mem", PANEL_THEME_MINT},
+    static const struct { const char *metric, *id; panel_color_role_t accent; } usage[] = {
+        {"cpu.total.percent", "cpu", PANEL_COLOR_CYAN},
+        {"gpu.total.percent", "gpu", PANEL_COLOR_VIOLET},
+        {"memory.used.percent", "mem", PANEL_COLOR_MINT},
     };
     for (size_t i = 0; i < sizeof(usage) / sizeof(usage[0]); ++i) {
         if (strcmp(metric, usage[i].metric) && strcmp(id, usage[i].id)) continue;
         item->utilization = w->kind == PANEL_WIDGET_PROGRESS;
-        return usage[i].accent;
+        return panel_theme_color(usage[i].accent);
     }
     const char *unit = panel_snapshot_text(s, w->unit);
     if (!strcmp(unit, "°C") || strstr(metric, ".temperature.celsius")) return PANEL_THEME_CORAL;
@@ -131,7 +125,7 @@ static uint32_t widget_accent(const page_view_t *page, widget_view_t *item) {
 }
 
 static uint32_t load_color(double percent, uint32_t accent) {
-    if (percent >= LOAD_CRITICAL) return PANEL_THEME_RED;
+    if (percent >= LOAD_CRITICAL) return panel_theme_metric_alert();
     if (percent >= LOAD_HIGH) return PANEL_THEME_GOLD;
     return accent;
 }
@@ -143,7 +137,7 @@ static lv_obj_t *label(lv_obj_t *parent, int x, int y, int width, bool center, u
     lv_obj_set_pos(label, x, y);
     lv_obj_set_width(label, at_least_one(width));
     lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
-    lv_obj_set_style_text_color(label, lv_color_hex(rgb), 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(panel_theme_foreground(rgb)), 0);
     lv_obj_set_style_text_font(label, font(size), 0);
     if (center) lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     return label;
@@ -156,7 +150,7 @@ static void update_label(lv_obj_t *label, char *buffer, size_t size, const char 
 }
 
 static void paint_label(lv_obj_t *label, uint32_t rgb) {
-    lv_color_t tint = lv_color_hex(rgb);
+    lv_color_t tint = lv_color_hex(panel_theme_foreground(rgb));
     if (!lv_color_eq(lv_obj_get_style_text_color(label, 0), tint))
         lv_obj_set_style_text_color(label, tint, 0);
 }
@@ -310,7 +304,7 @@ static lv_obj_t *clock_card(lv_obj_t *parent, int x, int y, int width, int heigh
 
 static bool render_clock_time(lv_obj_t *layer, clock_view_t *clock) {
 #if LV_FONT_MONTSERRAT_44
-    const lv_font_t *time_font = &lv_font_montserrat_44;
+    const lv_font_t *time_font = font(3);
 #else
     const lv_font_t *time_font = font(2);
 #endif
@@ -473,18 +467,22 @@ static void refresh_clock(clock_view_t *clock, int64_t now, bool clock_ready) {
 static bool render_home_shortcut(lv_obj_t *card, widget_view_t *item, const char *target,
                                  const char *caption, uint32_t foreground) {
     const panel_widget_t *w = item->model;
+    const bool terminal = panel_theme_is_terminal();
+    const uint32_t icon_color = terminal ? PANEL_THEME_TEXT : PANEL_THEME_INK;
     lv_obj_t *badge = box(card, (w->width - 36) / 2, 10, 36, 30);
     if (!badge) return false;
-    lv_obj_set_style_bg_color(badge, lv_color_hex(item->accent), 0);
-    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(badge, 9, 0);
+    if (!terminal) {
+        lv_obj_set_style_bg_color(badge, lv_color_hex(item->accent), 0);
+        lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(badge, 9, 0);
+    }
     if (!strcmp(target, "clock")) {
         lv_obj_t *dial = box(badge, 9, 6, 18, 18);
         if (!dial) return false;
         lv_obj_set_style_radius(dial, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_border_width(dial, 2, 0);
         lv_obj_set_style_border_post(dial, true, 0);
-        lv_obj_set_style_border_color(dial, lv_color_hex(PANEL_THEME_INK), 0);
+        lv_obj_set_style_border_color(dial, lv_color_hex(icon_color), 0);
         static const lv_point_precise_t points[] = {{0, 0}, {0, 5}, {3, 7}};
         lv_obj_t *hands = lv_line_create(dial);
         if (!hands) return false;
@@ -493,14 +491,15 @@ static bool render_home_shortcut(lv_obj_t *card, widget_view_t *item, const char
         lv_obj_set_pos(hands, 8, 4);
         lv_obj_set_style_line_width(hands, 2, 0);
         lv_obj_set_style_line_rounded(hands, true, 0);
-        lv_obj_set_style_line_color(hands, lv_color_hex(PANEL_THEME_INK), 0);
+        lv_obj_set_style_line_color(hands, lv_color_hex(icon_color), 0);
     } else {
-        lv_obj_t *icon = label(badge, 0, 0, 36, true, PANEL_THEME_INK, 2);
+        lv_obj_t *icon = label(badge, 0, 0, 36, true, icon_color, 2);
         if (!icon) return false;
         lv_label_set_text_static(icon, symbol(w->icon));
         lv_obj_center(icon);
     }
-    item->primary = label(card, 4, 47, w->width - 8, true, foreground, 0);
+    const uint32_t caption_color = terminal ? panel_theme_color(PANEL_COLOR_SHORTCUT_TEXT) : foreground;
+    item->primary = label(card, 4, 47, w->width - 8, true, caption_color, 0);
     if (!item->primary) return false;
     update_label(item->primary, item->primary_text, sizeof(item->primary_text), caption);
     return true;
@@ -508,6 +507,7 @@ static bool render_home_shortcut(lv_obj_t *card, widget_view_t *item, const char
 
 static bool render_progress(lv_obj_t *card, widget_view_t *item, uint32_t foreground) {
     const panel_widget_t *w = item->model;
+    const lv_color_t fill = lv_color_hex(panel_theme_progress_color(item->accent, item->utilization));
     if (w->arc) {
         lv_obj_t *gauge = lv_arc_create(card);
         if (!gauge) return false;
@@ -523,7 +523,7 @@ static bool render_progress(lv_obj_t *card, widget_view_t *item, uint32_t foregr
         lv_obj_set_style_arc_rounded(gauge, true, LV_PART_MAIN);
         lv_obj_set_style_arc_rounded(gauge, true, LV_PART_INDICATOR);
         lv_obj_set_style_arc_color(gauge, lv_color_hex(PANEL_THEME_TRACK), LV_PART_MAIN);
-        lv_obj_set_style_arc_color(gauge, lv_color_hex(item->accent), LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(gauge, fill, LV_PART_INDICATOR);
         item->indicator = gauge;
         item->primary = label(card, 2, w->height / 3, w->width - 4, true, foreground, w->font);
         item->secondary = label(card, 2, (w->height * 3) / 4, w->width - 4, true, item->accent, 1);
@@ -533,7 +533,7 @@ static bool render_progress(lv_obj_t *card, widget_view_t *item, uint32_t foregr
         lv_obj_set_pos(bar, 5, w->height > 13 ? w->height - 12 : 0);
         lv_obj_set_size(bar, at_least_one(w->width - 10), 6);
         lv_obj_set_style_bg_color(bar, lv_color_hex(PANEL_THEME_TRACK), LV_PART_MAIN);
-        lv_obj_set_style_bg_color(bar, lv_color_hex(item->accent), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(bar, fill, LV_PART_INDICATOR);
         lv_bar_set_range(bar, 0, 1000);
         item->indicator = bar;
         item->primary = label(card, 5, 17, w->width - 10, false, foreground, w->font);
@@ -602,8 +602,9 @@ static bool render_media(lv_obj_t *card, page_view_t *page, widget_view_t *item)
         lv_obj_set_ext_click_area(media->slider, 7);
         lv_slider_set_range(media->slider, 0, 100);
         lv_obj_set_style_bg_color(media->slider, lv_color_hex(PANEL_THEME_TRACK), LV_PART_MAIN);
-        lv_obj_set_style_bg_color(media->slider, lv_color_hex(PANEL_THEME_VIOLET), LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(media->slider, lv_color_hex(PANEL_THEME_VIOLET), LV_PART_KNOB);
+        const lv_color_t volume_tint = lv_color_hex(panel_theme_progress_color(PANEL_THEME_VIOLET, false));
+        lv_obj_set_style_bg_color(media->slider, volume_tint, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(media->slider, volume_tint, LV_PART_KNOB);
         lv_obj_add_flag(media->slider, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_event_cb(media->slider, media_slider, LV_EVENT_ALL, media);
         media->volume_label = label(card, w->width - 48, volume_y - 4, 44, true, PANEL_THEME_VIOLET, 1);
@@ -619,14 +620,18 @@ static bool render_widget(page_view_t *page, widget_view_t *item) {
     const uint32_t foreground = color(w->foreground, PANEL_THEME_TEXT);
     item->accent = widget_accent(page, item);
     item->home_shortcut = page->built_in && page->home && w->kind == PANEL_WIDGET_BUTTON && w->target;
+    const bool terminal_shortcut = item->home_shortcut && panel_theme_is_terminal();
+    const bool tinted_shortcut = item->home_shortcut && !terminal_shortcut;
     item->cpu_temperature = page->built_in && w->kind == PANEL_WIDGET_METRIC &&
         !strcmp(panel_snapshot_text(page->snapshot, w->binding.metric), "cpu.package.temperature.celsius");
     lv_obj_t *card = box(page->layer, w->x, w->y - PANEL_CONTENT_TOP, w->width, w->height);
     if (!card) return false;
     if (w->kind != PANEL_WIDGET_TEXT || w->background != PANEL_DEFAULT_PAINT) {
-        lv_color_t background = item->home_shortcut ? panel_theme_shortcut_tint(item->accent, 42) : lv_color_hex(PANEL_THEME_SURFACE);
-        if (w->background != PANEL_DEFAULT_PAINT) background = lv_color_hex(w->background);
-        const lv_color_t border = item->home_shortcut ? panel_theme_shortcut_tint(item->accent, 122) : lv_color_hex(PANEL_THEME_BORDER);
+        lv_color_t background = lv_color_hex(terminal_shortcut ? panel_theme_color(PANEL_COLOR_SHORTCUT) : PANEL_THEME_SURFACE);
+        if (tinted_shortcut) background = panel_theme_shortcut_tint(item->accent, 42);
+        if (w->background != PANEL_DEFAULT_PAINT)
+            background = lv_color_hex(panel_theme_custom_color(w->background, PANEL_COLOR_SURFACE));
+        const lv_color_t border = tinted_shortcut ? panel_theme_shortcut_tint(item->accent, 122) : lv_color_hex(PANEL_THEME_BORDER);
         panel_theme_card(card, background, border);
     }
     const char *caption = panel_snapshot_text(page->snapshot, w->text);
@@ -642,9 +647,13 @@ static bool render_widget(page_view_t *page, widget_view_t *item) {
         lv_obj_add_event_cb(item->indicator, draw_cores, LV_EVENT_DRAW_MAIN, item);
     } else if (w->kind == PANEL_WIDGET_BUTTON) {
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-        const lv_color_t pressed = item->home_shortcut ? panel_theme_shortcut_tint(item->accent, 70) : lv_color_hex(PANEL_THEME_PRESSED);
+        lv_color_t pressed = lv_color_hex(PANEL_THEME_PRESSED);
+        if (tinted_shortcut) pressed = panel_theme_shortcut_tint(item->accent, 70);
+        else if (terminal_shortcut) pressed = lv_color_mix(pressed, lv_color_hex(panel_theme_color(PANEL_COLOR_SHORTCUT)), LV_OPA_30);
         lv_obj_set_style_bg_color(card, pressed, LV_STATE_PRESSED);
-        if (item->home_shortcut) lv_obj_set_style_border_color(card, lv_color_hex(item->accent), LV_STATE_PRESSED);
+        if (item->home_shortcut) {
+            lv_obj_set_style_border_color(card, lv_color_hex(terminal_shortcut ? PANEL_THEME_TEXT : item->accent), LV_STATE_PRESSED);
+        }
         lv_obj_add_event_cb(card, clicked, LV_EVENT_CLICKED, (void *)w);
         if (item->home_shortcut) {
             return render_home_shortcut(card, item, panel_snapshot_text(page->snapshot, w->target), caption, foreground);
@@ -770,7 +779,8 @@ static void metric_text(char *text, size_t capacity, const panel_value_t *sample
     else snprintf(text, capacity, "Indisponível");
 }
 
-static void update_progress(widget_view_t *item, const panel_value_t *sample, const char *caption) {
+static void update_progress(widget_view_t *item, const panel_snapshot_t *snapshot,
+                            const panel_value_t *sample, const char *caption) {
     const panel_widget_t *w = item->model;
     int level = -1;
     const bool valid = sample->quality == PANEL_DATA_FRESH && sample->kind == PANEL_VALUE_NUMBER;
@@ -790,14 +800,16 @@ static void update_progress(widget_view_t *item, const panel_value_t *sample, co
             state = " · Vencido";
             rgb = PANEL_THEME_GOLD;
         }
-        char text[sizeof(item->secondary_text)];
-        snprintf(text, sizeof(text), "%s%s", caption, state);
-        update_label(item->secondary, item->secondary_text, sizeof(item->secondary_text), text);
+        if (strcmp(panel_snapshot_text(snapshot, w->binding.metric), "memory.used.percent")) {
+            char text[sizeof(item->secondary_text)];
+            snprintf(text, sizeof(text), "%s%s", caption, state);
+            update_label(item->secondary, item->secondary_text, sizeof(item->secondary_text), text);
+        }
         paint_label(item->secondary, rgb);
     }
     paint_label(item->primary, color(w->foreground, valid ? rgb :
         sample->quality == PANEL_DATA_STALE ? PANEL_THEME_GOLD : PANEL_THEME_DISABLED));
-    lv_color_t tint = lv_color_hex(rgb);
+    lv_color_t tint = lv_color_hex(panel_theme_progress_color(rgb, item->utilization));
     if (w->arc) {
         if (!lv_color_eq(lv_obj_get_style_arc_color(item->indicator, LV_PART_INDICATOR), tint))
             lv_obj_set_style_arc_color(item->indicator, tint, LV_PART_INDICATOR);
@@ -1021,11 +1033,11 @@ static void refresh_item(page_view_t *page, widget_view_t *item, int64_t now, bo
             const char *unit = w->unit ? panel_snapshot_text(s, w->unit) : sample.unit;
             if (item->utilization && sample.quality != PANEL_DATA_FRESH) snprintf(text, sizeof(text), "–");
             else metric_text(text, sizeof(text), &sample, w->decimals, unit);
-            if (w->kind == PANEL_WIDGET_PROGRESS) update_progress(item, &sample, caption);
+            if (w->kind == PANEL_WIDGET_PROGRESS) update_progress(item, s, &sample, caption);
             else {
                 const uint32_t rgb = sample.quality == PANEL_DATA_FRESH ? item->accent :
                     sample.quality == PANEL_DATA_STALE ? PANEL_THEME_GOLD : PANEL_THEME_DISABLED;
-                paint_label(item->primary, thermal_warning ? PANEL_THEME_RED : color(w->foreground, rgb));
+        paint_label(item->primary, thermal_warning ? panel_theme_metric_alert() : color(w->foreground, rgb));
             }
         }
     }

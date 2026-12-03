@@ -32,9 +32,13 @@
 static const char *TAG = "cyd-panel";
 static lv_display_t *display;
 static lv_indev_t *pointer;
-static lv_obj_t *title_label;
-static lv_obj_t *mode_button_label;
-static lv_obj_t *mode_button;
+typedef struct {
+    lv_obj_t *title_label, *mode_button_label, *mode_button;
+    lv_obj_t *network_label, *network_icon, *network_slash;
+    lv_obj_t *action_notice, *action_notice_label;
+} panel_chrome_t;
+
+static panel_chrome_t chrome;
 static bool autorotate = false;
 static uint8_t page_index = 0;
 static int64_t last_interaction_ms = 0;
@@ -49,11 +53,17 @@ static bool touch_swiping = false;
 static bool touch_cancelled = false;
 static bool network_started;
 static esp_err_t network_start_error;
-static lv_obj_t *network_label;
-static lv_obj_t *network_icon, *network_slash;
 static lv_obj_t *setup_overlay;
 static lv_obj_t *setup_details;
 static lv_obj_t *setup_message;
+static lv_obj_t *settings_overlay;
+static bool settings_requested;
+static char local_theme[PANEL_THEME_ID_SIZE];
+static const char *requested_local_theme;
+static panel_managed_theme_t managed_theme;
+static panel_theme_request_t requested_theme;
+static uint32_t appearance_generation = 1, appearance_revision;
+static bool appearance_binding_changed;
 static panel_connectivity_status_t network_status;
 static int64_t last_network_update_ms;
 static int64_t mode_pending_until;
@@ -67,11 +77,11 @@ static int factory_automation_page = -1;
 static int pending_page = -1;
 static int64_t last_view_refresh_ms, action_deadline;
 static int64_t action_notice_until;
+static bool action_notice_error;
 static panel_action_request_t current_action;
 static bool action_on_page;
 static bool action_confirmation_pending;
 static lv_obj_t *action_overlay;
-static lv_obj_t *action_notice, *action_notice_label;
 static char action_label[PANEL_TEXT_BYTES + 1];
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
 static lv_obj_t *diagnostic_coordinates;
@@ -129,6 +139,7 @@ static void touch_cb(lv_indev_t *dev, lv_indev_data_t *data) {
     board_touch_point_t point;
     board_touch_state_t state = board_touch_read(&point);
     if (state == BOARD_TOUCH_INVALID) {
+        settings_requested = false;
         panel_view_cancel_volume_drag();
         /* Cancela o contato inteiro; ruido nao deve virar clique ou novo toque. */
         if (!touch_cancelled) lv_indev_wait_release(dev);
@@ -149,6 +160,7 @@ static void touch_cb(lv_indev_t *dev, lv_indev_data_t *data) {
         if (!touch_swiping && ((dragging_volume && abs(dy) > 24) ||
             (!dragging_volume && abs(dx) > 55 && abs(dx) > abs(dy) * 2))) {
             touch_swiping = true;
+            settings_requested = false;
             panel_view_cancel_volume_drag();
             /* Impede que o mesmo contato ative um botao e troque a pagina. */
             lv_indev_wait_release(dev);
@@ -215,18 +227,21 @@ static panel_snapshot_t *page_source(panel_snapshot_t *snapshot, int *index) {
 }
 
 static void open_action_dialog(bool confirm);
+static void close_settings(void);
+static void network_button_cb(lv_event_t *event);
 
 static void hide_action_notice(void) {
-    if (action_notice) lv_obj_add_flag(action_notice, LV_OBJ_FLAG_HIDDEN);
+    if (chrome.action_notice) lv_obj_add_flag(chrome.action_notice, LV_OBJ_FLAG_HIDDEN);
     action_notice_until = 0;
 }
 
 static void show_action_notice(const char *message, bool error) {
-    if (!action_notice) return;
-    lv_obj_set_style_border_color(action_notice, lv_color_hex(error ? PANEL_THEME_RED : PANEL_THEME_BORDER), 0);
-    lv_obj_set_style_text_color(action_notice_label, lv_color_hex(error ? PANEL_THEME_RED : PANEL_THEME_TEXT), 0);
-    lv_label_set_text(action_notice_label, message);
-    lv_obj_remove_flag(action_notice, LV_OBJ_FLAG_HIDDEN);
+    if (!chrome.action_notice) return;
+    lv_obj_set_style_border_color(chrome.action_notice, lv_color_hex(error ? PANEL_THEME_RED : PANEL_THEME_BORDER), 0);
+    lv_obj_set_style_text_color(chrome.action_notice_label, lv_color_hex(error ? PANEL_THEME_RED : PANEL_THEME_TEXT), 0);
+    lv_label_set_text(chrome.action_notice_label, message);
+    lv_obj_remove_flag(chrome.action_notice, LV_OBJ_FLAG_HIDDEN);
+    action_notice_error = error;
     action_notice_until = error ? now_ms() + ACTION_ERROR_NOTICE_MS : 0;
 }
 
@@ -283,12 +298,12 @@ static void widget_clicked(const panel_widget_t *widget) {
 static void show_mode(void) {
     if (current_snapshot && !uses_local_navigation(current_snapshot)) {
         const panel_nav_mode_t mode = current_snapshot->navigation;
-        lv_label_set_text(mode_button_label, mode == PANEL_NAV_AUTOMATIC ? "AUTO" :
+        lv_label_set_text(chrome.mode_button_label, mode == PANEL_NAV_AUTOMATIC ? "AUTO" :
             mode == PANEL_NAV_HYBRID ? "HÍBR." : "MANUAL");
-        lv_obj_add_state(mode_button, LV_STATE_DISABLED);
+        lv_obj_add_state(chrome.mode_button, LV_STATE_DISABLED);
     } else {
-        lv_obj_remove_state(mode_button, LV_STATE_DISABLED);
-        lv_label_set_text(mode_button_label, autorotate ? "AUTO" : "MANUAL");
+        lv_obj_remove_state(chrome.mode_button, LV_STATE_DISABLED);
+        lv_label_set_text(chrome.mode_button_label, autorotate ? "AUTO" : "MANUAL");
     }
 }
 
@@ -300,7 +315,7 @@ static void update_page_state(panel_snapshot_t *snapshot, uint8_t index) {
     page_index = index;
     int local_index = index;
     const panel_snapshot_t *source = page_source(snapshot, &local_index);
-    lv_label_set_text(title_label, panel_snapshot_text(source, source->pages[local_index].title));
+    lv_label_set_text(chrome.title_label, panel_snapshot_text(source, source->pages[local_index].title));
     show_mode();
     panel_view_refresh(now_ms(), network_status.clock_ready, network_status.state == PANEL_NETWORK_CONNECTED);
     last_auto_ms = now_ms();
@@ -352,6 +367,7 @@ static void home_cb(lv_event_t *event) {
 static lv_obj_t *button_at(lv_obj_t *parent, const char *text, int x, int y, int w,
                            uint32_t accent, bool filled, lv_event_cb_t callback, lv_obj_t **label_out) {
     lv_obj_t *btn = lv_button_create(parent);
+    if (!btn) return NULL;
     lv_obj_remove_style_all(btn);
     lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_pos(btn, x, y);
@@ -361,14 +377,99 @@ static lv_obj_t *button_at(lv_obj_t *parent, const char *text, int x, int y, int
     lv_color_t pressed = filled ? lv_color_mix(lv_color_hex(PANEL_THEME_BACKGROUND), tint, 38) :
         lv_color_hex(PANEL_THEME_PRESSED);
     lv_obj_set_style_bg_color(btn, pressed, LV_STATE_PRESSED);
-    lv_obj_set_style_text_color(btn, lv_color_hex(filled ? PANEL_THEME_INK : accent), 0);
+    lv_obj_set_style_text_color(btn, lv_color_hex(filled ? PANEL_THEME_INK : panel_theme_foreground(accent)), 0);
     lv_obj_set_style_text_color(btn, lv_color_hex(PANEL_THEME_DISABLED), LV_STATE_DISABLED);
     if (callback) lv_obj_add_event_cb(btn, callback, LV_EVENT_CLICKED, NULL);
     lv_obj_t *label = lv_label_create(btn);
+    if (!label) {
+        lv_obj_delete(btn);
+        return NULL;
+    }
     lv_label_set_text(label, text);
     lv_obj_center(label);
     if (label_out) *label_out = label;
     return btn;
+}
+
+static void close_settings(void) {
+    if (!settings_overlay) return;
+    lv_obj_delete(settings_overlay);
+    settings_overlay = NULL;
+    last_interaction_ms = last_auto_ms = now_ms();
+}
+
+static void close_settings_cb(lv_event_t *event) {
+    if (!touch_cancelled && !touch_swiping) close_settings();
+}
+
+static void choose_theme_cb(lv_event_t *event) {
+    if (touch_cancelled || touch_swiping || managed_theme.theme_id[0]) return;
+    requested_local_theme = lv_event_get_user_data(event);
+    close_settings();
+}
+
+static void request_settings_cb(lv_event_t *event) {
+    if (!touch_cancelled && !touch_swiping) settings_requested = true;
+}
+
+static void open_settings(void) {
+    if (settings_overlay || setup_overlay || action_overlay || action_deadline) return;
+    lv_mem_monitor_t memory = {0};
+    lv_mem_monitor(&memory);
+    if (memory.total_size && memory.free_size < 6144) {
+        show_action_notice("Configurações indisponíveis", true);
+        return;
+    }
+    settings_overlay = lv_obj_create(lv_screen_active());
+    if (!settings_overlay) return;
+    lv_obj_remove_style_all(settings_overlay);
+    lv_obj_remove_flag(settings_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(settings_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(settings_overlay, LCD_W, LCD_H);
+    lv_obj_set_style_bg_color(settings_overlay, lv_color_hex(PANEL_THEME_BACKGROUND), 0);
+    lv_obj_set_style_bg_opa(settings_overlay, LV_OPA_70, 0);
+
+    lv_obj_t *card = lv_obj_create(settings_overlay);
+    if (!card) { close_settings(); return; }
+    lv_obj_remove_style_all(card);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    const size_t theme_count = panel_theme_count();
+    const int height = 152 + 44 * ((theme_count + 1) / 2);
+    lv_obj_set_size(card, 280, height);
+    lv_obj_center(card);
+    panel_theme_card(card, lv_color_hex(PANEL_THEME_SURFACE), lv_color_hex(PANEL_THEME_BORDER));
+    lv_obj_t *heading = lv_label_create(card);
+    lv_obj_t *appearance = lv_label_create(card);
+    lv_obj_t *detail = lv_label_create(card);
+    if (!heading || !appearance || !detail ||
+        !button_at(card, LV_SYMBOL_CLOSE, 230, 7, 40, PANEL_THEME_MUTED, false, close_settings_cb, NULL) ||
+        !button_at(card, LV_SYMBOL_WIFI " Configurar Wi-Fi", 10, 54, 258, PANEL_THEME_CYAN, false, network_button_cb, NULL)) {
+        close_settings();
+        return;
+    }
+    lv_obj_set_pos(heading, 12, 16);
+    lv_label_set_text(heading, "Configurações");
+    lv_obj_set_pos(appearance, 12, 104);
+    lv_label_set_text(appearance, "Aparência");
+    lv_obj_set_style_text_font(detail, panel_theme_font(1), 0);
+    lv_obj_set_style_text_color(detail, lv_color_hex(PANEL_THEME_MUTED), 0);
+    lv_obj_set_pos(detail, 12, 127);
+    lv_label_set_text_fmt(detail, "%s · %s", panel_theme_current_name(),
+                          managed_theme.theme_id[0] ? "Definido pelo servidor" : "Escolha do ESP");
+    for (size_t i = 0; i < theme_count; ++i) {
+        const char *id = panel_theme_id(i);
+        bool selected = !strcmp(id, panel_theme_current_id());
+        lv_obj_t *button = button_at(card, panel_theme_name(i), 10 + 134 * (i % 2), 151 + 44 * (i / 2), 124,
+                                     PANEL_THEME_MINT, selected, NULL, NULL);
+        if (!button) { close_settings(); return; }
+        if (managed_theme.theme_id[0]) lv_obj_add_state(button, LV_STATE_DISABLED);
+        else lv_obj_add_event_cb(button, choose_theme_cb, LV_EVENT_CLICKED, (void *)id);
+    }
+    pending_swipe = 0;
+}
+
+static void settings_button_cb(lv_event_t *event) {
+    if (!touch_swiping && !touch_cancelled) open_settings();
 }
 
 static void cancel_action_cb(lv_event_t *event) {
@@ -417,7 +518,7 @@ static void open_action_dialog(bool confirm) {
         current_action.target == PANEL_ACTION_OFF ? "Confirmar desligamento" : "Confirmar ação";
     lv_obj_t *heading = lv_label_create(card);
     lv_obj_set_pos(heading, 12, 14);
-    lv_obj_set_style_text_color(heading, lv_color_hex(PANEL_THEME_CYAN), 0);
+    lv_obj_set_style_text_color(heading, lv_color_hex(panel_theme_foreground(PANEL_THEME_CYAN)), 0);
     lv_label_set_text(heading, title);
     lv_obj_t *caption = lv_label_create(card);
     lv_obj_set_pos(caption, 12, 45);
@@ -439,15 +540,16 @@ static void open_action_dialog(bool confirm) {
 
 static void network_button_cb(lv_event_t *event) {
     if (touch_swiping || touch_cancelled) return;
+    close_settings();
     if (!network_started) {
-        lv_label_set_text_fmt(network_label, "Wi-Fi indisponivel: %s", esp_err_to_name(network_start_error));
+        lv_label_set_text_fmt(chrome.network_label, "Wi-Fi indisponível: %s", esp_err_to_name(network_start_error));
         return;
     }
     esp_err_t err = panel_connectivity_open_setup();
-    if (err == ESP_OK) lv_label_set_text(network_label, "Abrindo configuracao Wi-Fi...");
+    if (err == ESP_OK) lv_label_set_text(chrome.network_label, "Abrindo configuração Wi-Fi...");
     else {
         ESP_LOGW(TAG, "Solicitacao de setup falhou: %s", esp_err_to_name(err));
-        lv_label_set_text_fmt(network_label, "Falha ao abrir Wi-Fi: %s", esp_err_to_name(err));
+        lv_label_set_text_fmt(chrome.network_label, "Falha ao abrir Wi-Fi: %s", esp_err_to_name(err));
     }
 }
 
@@ -521,15 +623,16 @@ static void update_network_ui(void) {
     else if (network_status.detail[0] && !network_status.setup_active)
         snprintf(message, sizeof(message), "%s", network_status.detail);
     else snprintf(message, sizeof(message), "%s", text);
-    if (strcmp(lv_label_get_text(network_label), message)) lv_label_set_text(network_label, message);
+    if (strcmp(lv_label_get_text(chrome.network_label), message)) lv_label_set_text(chrome.network_label, message);
     bool online = network_status.state == PANEL_NETWORK_CONNECTED;
-    if (online != lv_obj_has_flag(network_slash, LV_OBJ_FLAG_HIDDEN)) {
-        lv_obj_set_style_text_color(network_icon, lv_color_hex(online ? PANEL_THEME_CONNECTED : PANEL_THEME_RED), 0);
-        lv_obj_set_style_text_color(network_label, lv_color_hex(online ? PANEL_THEME_CONNECTED : PANEL_THEME_MUTED), 0);
-        if (online) lv_obj_add_flag(network_slash, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_remove_flag(network_slash, LV_OBJ_FLAG_HIDDEN);
+    if (online != lv_obj_has_flag(chrome.network_slash, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_set_style_text_color(chrome.network_icon, lv_color_hex(online ? PANEL_THEME_CONNECTED : PANEL_THEME_RED), 0);
+        lv_obj_set_style_text_color(chrome.network_label, lv_color_hex(online ? PANEL_THEME_CONNECTED : panel_theme_offline_text()), 0);
+        if (online) lv_obj_add_flag(chrome.network_slash, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(chrome.network_slash, LV_OBJ_FLAG_HIDDEN);
     }
     if (network_status.setup_active && !setup_overlay) {
+        close_settings();
         hide_action_notice();
         if (action_overlay) {
             close_action_dialog();
@@ -540,10 +643,11 @@ static void update_network_ui(void) {
         lv_obj_set_size(setup_overlay, LCD_W, LCD_H);
         lv_obj_set_style_bg_color(setup_overlay, lv_color_hex(PANEL_THEME_BACKGROUND), 0);
         lv_obj_set_style_bg_opa(setup_overlay, LV_OPA_COVER, 0);
+        panel_theme_scanlines(setup_overlay);
         lv_obj_remove_flag(setup_overlay, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_t *heading = lv_label_create(setup_overlay);
         lv_obj_set_pos(heading, 12, 10);
-        lv_obj_set_style_text_color(heading, lv_color_hex(PANEL_THEME_CYAN), 0);
+        lv_obj_set_style_text_color(heading, lv_color_hex(panel_theme_foreground(PANEL_THEME_CYAN)), 0);
         lv_label_set_text(heading, "CONFIGURAR NEXAPANEL");
         setup_details = lv_label_create(setup_overlay);
         lv_obj_set_pos(setup_details, 12, 38);
@@ -552,7 +656,7 @@ static void update_network_ui(void) {
         lv_obj_set_pos(setup_message, 12, 168);
         lv_obj_set_width(setup_message, 296);
         lv_label_set_long_mode(setup_message, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_color(setup_message, lv_color_hex(PANEL_THEME_GOLD), 0);
+        lv_obj_set_style_text_color(setup_message, lv_color_hex(panel_theme_foreground(PANEL_THEME_GOLD)), 0);
         button_at(setup_overlay, "Fechar setup", 8, 192, 304, PANEL_THEME_CYAN, true, cancel_setup_cb, NULL);
         pending_swipe = 0;
     }
@@ -595,7 +699,7 @@ static void update_automations(uint32_t generation) {
 }
 
 static void update_snapshot(void) {
-    if (!network_started || setup_overlay || touch_prev) return;
+    if (!network_started || setup_overlay || settings_overlay || touch_prev) return;
     uint32_t generation;
     panel_snapshot_t *candidate = panel_connectivity_take_snapshot(&generation);
     if (current_snapshot && current_snapshot != local_snapshot && current_snapshot->generation != generation) {
@@ -710,7 +814,7 @@ static void tick_pages(void) {
     panel_nav_mode_t mode = local ? (autorotate ? PANEL_NAV_HYBRID : PANEL_NAV_MANUAL) : current_snapshot->navigation;
     uint32_t interval = local ? auto_interval_ms : current_snapshot->interval_ms;
     uint32_t idle = local ? idle_resume_ms : current_snapshot->idle_ms;
-    if (!touch_prev && !action_overlay && mode != PANEL_NAV_MANUAL && now - last_auto_ms >= interval &&
+    if (!touch_prev && !action_overlay && !settings_overlay && mode != PANEL_NAV_MANUAL && now - last_auto_ms >= interval &&
         (mode == PANEL_NAV_AUTOMATIC || now - last_interaction_ms >= idle)) set_page(1);
 }
 
@@ -753,8 +857,9 @@ static void init_touch_diagnostics(void) {
 }
 #endif
 
-static void init_network_indicator(lv_obj_t *screen) {
+static bool init_network_indicator(lv_obj_t *screen) {
     lv_obj_t *indicator = lv_obj_create(screen);
+    if (!indicator) return false;
     lv_obj_remove_style_all(indicator);
     lv_obj_remove_flag(indicator, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(indicator, 160, PANEL_CONTENT_TOP);
@@ -763,32 +868,38 @@ static void init_network_indicator(lv_obj_t *screen) {
     lv_obj_set_flex_align(indicator, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(indicator, 4, 0);
 #if LV_FONT_MONTSERRAT_12
-    lv_obj_set_style_text_font(indicator, &panel_font_12, 0);
+    lv_obj_set_style_text_font(indicator, panel_theme_font(1), 0);
 #endif
 
     lv_obj_t *wifi = lv_obj_create(indicator);
+    if (!wifi) return false;
     lv_obj_remove_style_all(wifi);
     lv_obj_remove_flag(wifi, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(wifi, 15, 17);
-    network_icon = lv_label_create(wifi);
-    lv_obj_center(network_icon);
-    lv_label_set_text(network_icon, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(network_icon, lv_color_hex(PANEL_THEME_RED), 0);
+    chrome.network_icon = lv_label_create(wifi);
+    if (!chrome.network_icon) return false;
+    lv_obj_center(chrome.network_icon);
+    lv_label_set_text(chrome.network_icon, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(chrome.network_icon, lv_color_hex(PANEL_THEME_RED), 0);
     static const lv_point_precise_t slash[] = {{0, 12}, {13, 0}};
-    network_slash = lv_line_create(wifi);
-    lv_line_set_points(network_slash, slash, 2);
-    lv_obj_center(network_slash);
-    lv_obj_set_style_line_color(network_slash, lv_color_hex(PANEL_THEME_RED), 0);
+    chrome.network_slash = lv_line_create(wifi);
+    if (!chrome.network_slash) return false;
+    lv_line_set_points(chrome.network_slash, slash, 2);
+    lv_obj_center(chrome.network_slash);
+    lv_obj_set_style_line_color(chrome.network_slash, lv_color_hex(PANEL_THEME_RED), 0);
 
-    network_label = lv_label_create(indicator);
-    lv_obj_set_style_max_width(network_label, 141, 0);
-    lv_label_set_long_mode(network_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_color(network_label, lv_color_hex(PANEL_THEME_MUTED), 0);
-    lv_label_set_text(network_label, "Wi-Fi: iniciando...");
+    chrome.network_label = lv_label_create(indicator);
+    if (!chrome.network_label) return false;
+    lv_obj_set_style_max_width(chrome.network_label, 141, 0);
+    lv_label_set_long_mode(chrome.network_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_color(chrome.network_label, lv_color_hex(panel_theme_offline_text()), 0);
+    lv_label_set_text(chrome.network_label, "Wi-Fi: iniciando...");
+    return true;
 }
 
-static void draw_chrome(lv_obj_t *screen, int y, int height, lv_border_side_t separator) {
+static bool draw_chrome(lv_obj_t *screen, int y, int height, lv_border_side_t separator) {
     lv_obj_t *bar = lv_obj_create(screen);
+    if (!bar) return false;
     lv_obj_remove_style_all(bar);
     lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_pos(bar, 0, y);
@@ -798,49 +909,185 @@ static void draw_chrome(lv_obj_t *screen, int y, int height, lv_border_side_t se
     lv_obj_set_style_border_side(bar, separator, 0);
     lv_obj_set_style_border_width(bar, 1, 0);
     lv_obj_set_style_border_color(bar, lv_color_hex(PANEL_THEME_BORDER), 0);
+    panel_theme_scanlines(bar);
+    return true;
 }
 
-static void init_action_notice(lv_obj_t *screen) {
-    action_notice = lv_obj_create(screen);
-    lv_obj_remove_style_all(action_notice);
-    lv_obj_remove_flag(action_notice, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(action_notice, 8, PANEL_CONTENT_END - 44);
-    lv_obj_set_size(action_notice, LCD_W - 16, 40);
-    panel_theme_card(action_notice, lv_color_hex(PANEL_THEME_CHROME), lv_color_hex(PANEL_THEME_BORDER));
-    action_notice_label = lv_label_create(action_notice);
-    lv_obj_set_width(action_notice_label, LCD_W - 82);
-    lv_obj_set_style_text_font(action_notice_label, &panel_font_14, 0);
-    lv_label_set_long_mode(action_notice_label, LV_LABEL_LONG_DOT);
-    lv_obj_align(action_notice_label, LV_ALIGN_LEFT_MID, 10, 0);
-    button_at(action_notice, LV_SYMBOL_CLOSE, LCD_W - 58, 1, 40,
-              PANEL_THEME_MUTED, false, dismiss_action_notice_cb, NULL);
-    hide_action_notice();
+static bool init_action_notice(lv_obj_t *screen) {
+    chrome.action_notice = lv_obj_create(screen);
+    if (!chrome.action_notice) return false;
+    lv_obj_remove_style_all(chrome.action_notice);
+    lv_obj_remove_flag(chrome.action_notice, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(chrome.action_notice, 8, PANEL_CONTENT_END - 44);
+    lv_obj_set_size(chrome.action_notice, LCD_W - 16, 40);
+    panel_theme_card(chrome.action_notice, lv_color_hex(PANEL_THEME_CHROME), lv_color_hex(PANEL_THEME_BORDER));
+    chrome.action_notice_label = lv_label_create(chrome.action_notice);
+    if (!chrome.action_notice_label) return false;
+    lv_obj_set_width(chrome.action_notice_label, LCD_W - 82);
+    lv_obj_set_style_text_font(chrome.action_notice_label, panel_theme_font(0), 0);
+    lv_label_set_long_mode(chrome.action_notice_label, LV_LABEL_LONG_DOT);
+    lv_obj_align(chrome.action_notice_label, LV_ALIGN_LEFT_MID, 10, 0);
+    lv_obj_add_flag(chrome.action_notice, LV_OBJ_FLAG_HIDDEN);
+    return button_at(chrome.action_notice, LV_SYMBOL_CLOSE, LCD_W - 58, 1, 40,
+                     PANEL_THEME_MUTED, false, dismiss_action_notice_cb, NULL) != NULL;
 }
 
-static void init_ui(void) {
-    lv_obj_t *screen = lv_screen_active();
+static bool create_chrome(lv_obj_t *screen) {
     lv_obj_set_style_bg_color(screen, lv_color_hex(PANEL_THEME_BACKGROUND), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(screen, lv_color_hex(PANEL_THEME_TEXT), 0);
+    lv_obj_set_style_text_font(screen, panel_theme_font(0), 0);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
-    draw_chrome(screen, 0, PANEL_CONTENT_TOP, LV_BORDER_SIDE_BOTTOM);
-    draw_chrome(screen, PANEL_CONTENT_END, LCD_H - PANEL_CONTENT_END, LV_BORDER_SIDE_TOP);
-    title_label = lv_label_create(screen);
-    lv_obj_set_pos(title_label, 8, 2);
-    lv_obj_set_width(title_label, 146);
-    lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
-    lv_label_set_text(title_label, "NexaPanel");
-    button_at(screen, LV_SYMBOL_LEFT, 4, 201, 40, PANEL_THEME_MUTED, false, prev_cb, NULL);
-    button_at(screen, LV_SYMBOL_HOME " Início", 48, 201, 64, PANEL_THEME_TEAL, false, home_cb, NULL);
-    mode_button = button_at(screen, "MANUAL", 116, 201, 85, PANEL_THEME_VIOLET, false, mode_cb, &mode_button_label);
-    button_at(screen, LV_SYMBOL_WIFI " Wi-Fi", 205, 201, 67, PANEL_THEME_CYAN, false, network_button_cb, NULL);
-    button_at(screen, LV_SYMBOL_RIGHT, 276, 201, 40, PANEL_THEME_MUTED, false, next_cb, NULL);
-    init_network_indicator(screen);
-    init_action_notice(screen);
+    panel_theme_scanlines(screen);
+    if (!draw_chrome(screen, 0, PANEL_CONTENT_TOP, LV_BORDER_SIDE_BOTTOM) ||
+        !draw_chrome(screen, PANEL_CONTENT_END, LCD_H - PANEL_CONTENT_END, LV_BORDER_SIDE_TOP)) return false;
+    chrome.title_label = lv_label_create(screen);
+    if (!chrome.title_label) return false;
+    lv_obj_set_pos(chrome.title_label, 8, 2);
+    lv_obj_set_width(chrome.title_label, 146);
+    lv_label_set_long_mode(chrome.title_label, LV_LABEL_LONG_DOT);
+    lv_label_set_text(chrome.title_label, "NexaPanel");
+    if (!button_at(screen, LV_SYMBOL_LEFT, 4, 201, 40, PANEL_THEME_MUTED, false, prev_cb, NULL)) return false;
+    lv_obj_t *home = button_at(screen, LV_SYMBOL_HOME " Início", 48, 201, 64, PANEL_THEME_TEAL, false, NULL, NULL);
+    if (!home) return false;
+    if (panel_theme_is_terminal()) lv_obj_set_style_text_font(home, panel_theme_font(1), 0);
+    lv_obj_add_event_cb(home, home_cb, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(home, request_settings_cb, LV_EVENT_LONG_PRESSED, NULL);
+    chrome.mode_button = button_at(screen, "MANUAL", 116, 201, 85, PANEL_THEME_VIOLET, false, mode_cb, &chrome.mode_button_label);
+    return chrome.mode_button &&
+        button_at(screen, LV_SYMBOL_SETTINGS " Conf", 205, 201, 67, PANEL_THEME_CYAN, false, settings_button_cb, NULL) &&
+        button_at(screen, LV_SYMBOL_RIGHT, 276, 201, 40, PANEL_THEME_MUTED, false, next_cb, NULL) &&
+        init_network_indicator(screen) && init_action_notice(screen);
+}
+
+static void init_ui(void) {
+    panel_settings_load_themes(local_theme, &managed_theme);
+    if (!panel_theme_select(local_theme)) snprintf(local_theme, sizeof(local_theme), "%s", panel_theme_id(0));
+    if (managed_theme.theme_id[0] && !panel_theme_select(managed_theme.theme_id))
+        managed_theme = (panel_managed_theme_t){0};
+    const bool ready = create_chrome(lv_screen_active());
+    assert(ready);
     local_snapshot = panel_snapshot_default();
     if (local_snapshot) {
         factory_automation_page = panel_snapshot_find_page(local_snapshot, "automation");
         show_page(local_snapshot, local_snapshot->home);
+    }
+}
+
+static bool apply_appearance(const char *id, const char *save_local, const panel_managed_theme_t *save_managed) {
+    const char *previous = panel_theme_current_id();
+    const bool change = strcmp(previous, id) != 0;
+    const panel_chrome_t old_chrome = chrome;
+    lv_obj_t *old_screen = lv_screen_active();
+    lv_obj_t *screen = NULL;
+    int index = page_index;
+    const panel_snapshot_t *source = current_snapshot ? page_source(current_snapshot, &index) : NULL;
+
+    if (change) {
+        lv_mem_monitor_t memory = {0};
+        lv_mem_monitor(&memory);
+        if (memory.total_size && memory.free_size < 10240) return false;
+        if (!panel_theme_select(id)) return false;
+        screen = lv_obj_create(NULL);
+        if (!screen || !create_chrome(screen) ||
+            (source && !panel_view_prepare(screen, source, index, source == local_snapshot, widget_clicked))) {
+            goto rollback;
+        }
+    }
+
+    esp_err_t saved = ESP_OK;
+    if (save_local) saved = panel_settings_save_local_theme(save_local);
+    if (save_managed) saved = panel_settings_save_managed_theme(save_managed);
+    if (saved != ESP_OK) {
+        ESP_LOGW(TAG, "Falha ao salvar aparência: %s", esp_err_to_name(saved));
+        goto rollback;
+    }
+    if (!change) return true;
+
+    close_settings();
+    lv_screen_load(screen);
+    panel_view_activate();
+    if (source) lv_label_set_text(chrome.title_label, panel_snapshot_text(source, source->pages[index].title));
+    show_mode();
+    lv_label_set_text(chrome.network_label, lv_label_get_text(old_chrome.network_label));
+    if (network_status.state == PANEL_NETWORK_CONNECTED) {
+        lv_obj_add_flag(chrome.network_slash, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_color(chrome.network_icon, lv_color_hex(PANEL_THEME_CONNECTED), 0);
+        lv_obj_set_style_text_color(chrome.network_label, lv_color_hex(PANEL_THEME_CONNECTED), 0);
+    }
+    if (!lv_obj_has_flag(old_chrome.action_notice, LV_OBJ_FLAG_HIDDEN)) {
+        const int64_t deadline = action_notice_until;
+        show_action_notice(lv_label_get_text(old_chrome.action_notice_label), action_notice_error);
+        action_notice_until = deadline;
+    }
+    lv_obj_delete(old_screen);
+    panel_view_refresh(now_ms(), network_status.clock_ready, network_status.state == PANEL_NETWORK_CONNECTED);
+    ESP_LOGI(TAG, "Aparência aplicada: %s", id);
+    return true;
+
+rollback:
+    panel_view_discard();
+    chrome = old_chrome;
+    if (screen) lv_obj_delete(screen);
+    panel_theme_select(previous);
+    return false;
+}
+
+static void report_appearance(uint32_t revision, bool applied) {
+    if (!revision) return;
+    panel_theme_report_t report = { .revision = revision, .applied = applied };
+    snprintf(report.active_id, sizeof(report.active_id), "%s", panel_theme_current_id());
+    panel_connectivity_report_theme(&report, appearance_generation);
+}
+
+static void update_appearance(void) {
+    uint32_t generation;
+    panel_theme_request_t request;
+    bool received = panel_connectivity_take_theme_request(&request, &generation);
+    if (generation != appearance_generation) {
+        appearance_generation = generation;
+        appearance_revision = requested_theme.revision = 0;
+        appearance_binding_changed = managed_theme.theme_id[0] != 0;
+    }
+    if (received) requested_theme = request;
+    if (touch_prev || setup_overlay || action_overlay || action_deadline || panel_view_volume_dragging()) return;
+
+    if (requested_theme.revision) {
+        request = requested_theme;
+        requested_theme.revision = 0;
+        if (!request.preference.theme_id[0]) request.preference = (panel_managed_theme_t){0};
+        const bool changed = memcmp(&managed_theme, &request.preference, sizeof(managed_theme)) != 0;
+        const char *id = request.preference.theme_id[0] ? request.preference.theme_id : local_theme;
+        bool applied = apply_appearance(id, NULL, changed ? &request.preference : NULL);
+        if (applied) {
+            managed_theme = request.preference;
+            appearance_binding_changed = false;
+            if (changed) close_settings();
+        }
+        appearance_revision = request.revision;
+        report_appearance(appearance_revision, applied);
+    }
+    if (appearance_binding_changed) {
+        if (apply_appearance(local_theme, NULL, NULL)) {
+            appearance_binding_changed = false;
+            managed_theme = (panel_managed_theme_t){0};
+            close_settings();
+        }
+    }
+    if (requested_local_theme) {
+        char id[PANEL_THEME_ID_SIZE] = {0};
+        snprintf(id, sizeof(id), "%s", requested_local_theme);
+        requested_local_theme = NULL;
+        if (!managed_theme.theme_id[0] && strcmp(id, local_theme)) {
+            if (apply_appearance(id, id, NULL)) {
+                memcpy(local_theme, id, sizeof(local_theme));
+                report_appearance(appearance_revision, true);
+            } else show_action_notice("Falha ao aplicar o tema", true);
+        }
+    }
+    if (settings_requested) {
+        settings_requested = false;
+        if (!touch_swiping && !touch_cancelled) open_settings();
     }
 }
 
@@ -918,7 +1165,7 @@ void app_main(void) {
     if (!network_started) {
         ESP_LOGW(TAG, "Rede indisponivel nesta inicializacao: %s (%d)",
                  esp_err_to_name(network_start_error), (int)network_start_error);
-        lv_label_set_text_fmt(network_label, "Wi-Fi indisponivel: %s", esp_err_to_name(network_start_error));
+        lv_label_set_text_fmt(chrome.network_label, "Wi-Fi indisponivel: %s", esp_err_to_name(network_start_error));
     }
 #endif
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
@@ -932,6 +1179,7 @@ void app_main(void) {
 #ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
         update_network_ui();
         update_snapshot();
+        update_appearance();
 #endif
         if (pending_swipe != 0) {
             const int direction = pending_swipe;
@@ -939,7 +1187,7 @@ void app_main(void) {
 #ifdef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS
             lv_label_set_text_fmt(diagnostic_event, "Swipe para %s", direction > 0 ? "esquerda" : "direita");
 #else
-            if (!setup_overlay && !action_overlay) set_page(direction);
+            if (!setup_overlay && !action_overlay && !settings_overlay) set_page(direction);
 #endif
         }
 #ifndef CONFIG_NEXAPANEL_TOUCH_DIAGNOSTICS

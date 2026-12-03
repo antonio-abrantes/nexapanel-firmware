@@ -1,4 +1,5 @@
 #include "panel_settings.h"
+#include "panel_snapshot_cache.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -31,6 +32,32 @@ static esp_err_t write_blob(const char *space, const void *value, size_t size) {
     if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
     return err;
+}
+
+void panel_settings_load_themes(char local[PANEL_THEME_ID_SIZE], panel_managed_theme_t *managed) {
+    _Static_assert(PANEL_THEME_OWNER_SIZE == PANEL_CACHE_OWNER_BYTES, "theme owner hash size");
+    if (read_blob("nexa_theme", local, PANEL_THEME_ID_SIZE) != ESP_OK ||
+        !memchr(local, 0, PANEL_THEME_ID_SIZE)) memset(local, 0, PANEL_THEME_ID_SIZE);
+    *managed = (panel_managed_theme_t){0};
+    panel_managed_theme_t saved;
+    if (read_blob("nexa_theme_host", &saved, sizeof(saved)) != ESP_OK ||
+        !memchr(saved.theme_id, 0, sizeof(saved.theme_id)) || !saved.theme_id[0]) return;
+    panel_network_config_t network;
+    panel_preferences_t preferences;
+    panel_identity_t identity;
+    bool configured;
+    uint8_t owner[PANEL_THEME_OWNER_SIZE];
+    if (panel_settings_load(&network, &preferences, &identity, &configured) == ESP_OK && configured &&
+        !strcmp(identity.server_url, network.server_url) && panel_snapshot_cache_owner(&identity, owner) &&
+        !memcmp(owner, saved.owner, sizeof(owner))) *managed = saved;
+}
+
+esp_err_t panel_settings_save_local_theme(const char id[PANEL_THEME_ID_SIZE]) {
+    return write_blob("nexa_theme", id, PANEL_THEME_ID_SIZE);
+}
+
+esp_err_t panel_settings_save_managed_theme(const panel_managed_theme_t *managed) {
+    return write_blob("nexa_theme_host", managed, sizeof(*managed));
 }
 
 void panel_settings_default_identity(panel_identity_t *identity, const char *server_url) {

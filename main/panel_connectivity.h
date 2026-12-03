@@ -50,3 +50,5 @@ bool panel_connectivity_send_action(const panel_action_request_t *request);
 bool panel_connectivity_take_action_result(panel_action_result_t *result);
 bool panel_connectivity_send_command(const panel_pc_request_t *request);
 bool panel_connectivity_take_command_result(panel_pc_result_t *result);
+bool panel_connectivity_take_theme_request(panel_theme_request_t *request, uint32_t *generation);
+void panel_connectivity_report_theme(const panel_theme_report_t *report, uint32_t generation);

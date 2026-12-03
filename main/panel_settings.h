@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "panel_appearance.h"
 
 #define PANEL_SERVER_URL_SIZE 193
 #define PANEL_NAME_SIZE 65
@@ -65,3 +66,6 @@ esp_err_t panel_settings_validate_network(panel_network_config_t *network);
 bool panel_settings_validate_preferences(const panel_preferences_t *preferences);
 bool panel_settings_parse_origin(const panel_network_config_t *network, panel_server_origin_t *origin);
 void panel_settings_default_identity(panel_identity_t *identity, const char *server_url);
+void panel_settings_load_themes(char local[PANEL_THEME_ID_SIZE], panel_managed_theme_t *managed);
+esp_err_t panel_settings_save_local_theme(const char id[PANEL_THEME_ID_SIZE]);
+esp_err_t panel_settings_save_managed_theme(const panel_managed_theme_t *managed);

@@ -61,6 +61,9 @@ static bool action_request_pending, action_result_pending;
 static panel_pc_request_t pending_pc_request;
 static panel_pc_result_t pending_pc_result;
 static bool pc_request_pending, pc_result_pending;
+static panel_theme_request_t staged_theme;
+static panel_theme_report_t staged_theme_report;
+static uint32_t theme_revision;
 static portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t commands;
 static EventGroupHandle_t wifi_events;
@@ -112,6 +115,7 @@ static void invalidate_snapshots(void) {
     snapshot_busy = false;
     snapshot_pending = report_pending = action_request_pending = action_result_pending = false;
     pc_request_pending = pc_result_pending = false;
+    staged_theme.revision = staged_theme_report.revision = theme_revision = 0;
     applied_snapshot = (panel_snapshot_reference_t){0};
     portEXIT_CRITICAL(&status_lock);
     panel_snapshot_cache_select(NULL);
@@ -137,9 +141,52 @@ static void publish(panel_network_state_t state) {
     snprintf(status.detail, sizeof(status.detail), "%s", detail);
     portENTER_CRITICAL(&status_lock);
     public_status = status;
-    if (state != PANEL_NETWORK_CONNECTED)
+    if (state != PANEL_NETWORK_CONNECTED) {
         snapshot_pending = automations_pending = action_request_pending = pc_request_pending = false;
+        staged_theme.revision = staged_theme_report.revision = theme_revision = 0;
+    }
     portEXIT_CRITICAL(&status_lock);
+}
+
+bool panel_connectivity_take_theme_request(panel_theme_request_t *request, uint32_t *generation) {
+    portENTER_CRITICAL(&status_lock);
+    *generation = snapshot_generation;
+    bool ready = staged_theme.revision != 0;
+    if (ready) {
+        *request = staged_theme;
+        staged_theme.revision = 0;
+    }
+    portEXIT_CRITICAL(&status_lock);
+    return ready;
+}
+
+void panel_connectivity_report_theme(const panel_theme_report_t *report, uint32_t generation) {
+    portENTER_CRITICAL(&status_lock);
+    if (generation == snapshot_generation && report->revision == theme_revision)
+        staged_theme_report = *report;
+    portEXIT_CRITICAL(&status_lock);
+}
+
+static void service_theme(void) {
+    panel_theme_request_t request;
+    panel_theme_report_t report;
+    const bool received = panel_client_take_theme_request(&request);
+    portENTER_CRITICAL(&status_lock);
+    if (received) {
+        staged_theme = request;
+        theme_revision = request.revision;
+        staged_theme_report.revision = 0;
+    }
+    report = staged_theme_report;
+    staged_theme_report.revision = 0;
+    const uint32_t generation = snapshot_generation;
+    portEXIT_CRITICAL(&status_lock);
+    if (report.revision && !panel_client_report_theme(&report)) {
+        portENTER_CRITICAL(&status_lock);
+        if (generation == snapshot_generation && !staged_theme_report.revision)
+            staged_theme_report = report;
+        portEXIT_CRITICAL(&status_lock);
+    }
 }
 
 static void snapshot_available(const panel_snapshot_reference_t *reference) {
@@ -659,7 +706,10 @@ static void connectivity_task(void *argument) {
         } else {
             panel_network_state_t state = client_state(panel_client_step(true, now));
             publish(state);
-            if (state == PANEL_NETWORK_CONNECTED) service_panel();
+            if (state == PANEL_NETWORK_CONNECTED) {
+                service_theme();
+                service_panel();
+            }
         }
         was_ready = ready;
     }

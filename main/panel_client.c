@@ -19,6 +19,8 @@
 #include "esp_transport_tcp.h"
 #include "esp_transport_ws.h"
 #include "panel_metrics.h"
+#include "panel_snapshot_cache.h"
+#include "panel_theme.h"
 
 #define MAX_MESSAGE_BYTES 4096
 #define MAX_HTTP_BYTES 4096
@@ -41,6 +43,7 @@ static bool message_started;
 static char control_buffer[125];
 static bool welcomed;
 static bool storage_error;
+static panel_theme_request_t theme_request;
 static char session_id[PANEL_ID_SIZE];
 static uint32_t sent_sequence;
 static uint32_t received_sequence;
@@ -139,6 +142,7 @@ static void block_identity(panel_auth_block_t reason) {
 }
 
 void panel_client_close(void) {
+    theme_request = (panel_theme_request_t){0};
     if (welcomed) panel_metrics_clear(false);
     if (websocket) {
         esp_transport_close(websocket);
@@ -420,6 +424,26 @@ static bool send_hello(void) {
     return send_message("hello", payload);
 }
 
+bool panel_client_take_theme_request(panel_theme_request_t *request) {
+    if (!theme_request.revision) return false;
+    *request = theme_request;
+    theme_request.revision = 0;
+    return true;
+}
+
+bool panel_client_report_theme(const panel_theme_report_t *report) {
+    if (!welcomed) return false;
+    cJSON *payload = cJSON_CreateObject();
+    if (!payload) return false;
+    if (!cJSON_AddNumberToObject(payload, "revision", report->revision) ||
+        !cJSON_AddStringToObject(payload, "activeThemeId", report->active_id) ||
+        !cJSON_AddBoolToObject(payload, "applied", report->applied)) {
+        cJSON_Delete(payload);
+        return false;
+    }
+    return send_message("appearance.report", payload);
+}
+
 static bool snapshot_reference(const cJSON *payload, panel_snapshot_reference_t *reference) {
     if (!json_string(payload, "profileId", reference->profile_id, sizeof(reference->profile_id), true) ||
         !json_string(payload, "snapshotHash", reference->hash, sizeof(reference->hash), false) ||
@@ -598,9 +622,13 @@ static bool connect_websocket(int64_t now) {
     if (!websocket || !message_buffer) return false;
     char authorization[PANEL_TOKEN_SIZE + 8];
     snprintf(authorization, sizeof(authorization), "Bearer %s", identity->token);
+    char catalog[193];
+    char headers[256];
+    panel_theme_catalog(catalog, sizeof(catalog));
+    snprintf(headers, sizeof(headers), "X-NexaPanel-Factory-Automations: 1\r\nX-NexaPanel-Themes: %s\r\n", catalog);
     esp_transport_ws_config_t ws_config = {
         .ws_path = "/ws/v1/panels", .auth = authorization,
-        .headers = "X-NexaPanel-Factory-Automations: 1\r\n",
+        .headers = headers,
         .user_agent = "NexaPanel", .propagate_control_frames = true,
     };
     if (esp_transport_ws_set_config(websocket, &ws_config) != ESP_OK) return false;
@@ -649,6 +677,14 @@ static bool handle_message(int64_t now) {
             panel_snapshot_reference_t reference = {0};
             valid = snapshot_reference(payload, &reference);
             if (valid && snapshot_callback) snapshot_callback(&reference);
+        } else if (valid && strcmp(type, "appearance.set") == 0) {
+            panel_theme_request_t request = {0};
+            const cJSON *id = cJSON_GetObjectItemCaseSensitive(payload, "themeId");
+            valid = json_integer(payload, "revision", 1, UINT32_MAX, &request.revision) &&
+                (cJSON_IsNull(id) || json_string(payload, "themeId", request.preference.theme_id,
+                                                sizeof(request.preference.theme_id), false)) &&
+                panel_snapshot_cache_owner(identity, request.preference.owner);
+            if (valid) theme_request = request;
         } else if (valid && strcmp(type, "metrics.update") == 0) {
             if (message_length <= 4096) panel_metrics_receive(payload, now);
         } else if (valid && strcmp(type, "command.access") == 0) {
